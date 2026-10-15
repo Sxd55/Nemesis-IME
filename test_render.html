@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<body style="background: #e2e8f0; margin: 0; padding: 20px;">
+  <iframe id="f" src="file:///C:/Users/24122/AppData/Local/MMfreeIME/cand_web.html" style="border: none; width: 850px; height: 100px; background: transparent;"></iframe>
+  <script>
+    const f = document.getElementById("f");
+    f.onload = () => {
+      f.contentWindow.updateState({
+        style: 6,
+        dark: false,
+        fontSize: 14,
+        cur: 0,
+        page: 0,
+        pages: 9,
+        items: ["大大大大大大大", "大大大大大大", "大大大大", "大大", "大大大大大大带", "大大大大大大", "大大大大大"]
+      });
+    };
+  </script>
+</body>
+</html>

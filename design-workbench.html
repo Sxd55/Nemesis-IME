@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MMfree · 外观工作台</title><link rel="icon" href="data:,"><link rel="stylesheet" href="workbench.css"></head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="design-workbench.html"><span class="brand-mark">M</span><span>MMfree<span class="brand-sub">让表达自然发生</span></span></a>
+  <div class="nav-label">输入法工作台</div>
+  <nav aria-label="工作台导航"><button class="nav-item selected" data-view="appearance"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>外观设计</button><button class="nav-item" data-view="typing"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h1m3 0h1m3 0h1M7 14h10"/></svg>输入体验</button><button class="nav-item" data-view="guide"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5zM9 9h6m-6 4h6m-6 4h4"/></svg>使用说明</button></nav>
+  <div class="sidebar-bottom"><span class="local-dot"></span>本地设计预览<span class="version">WebView2 UI</span></div>
+</aside>
+<div class="workspace">
+<header><div class="breadcrumb">工作台 <span>/</span> <strong id="current-view">外观设计</strong></div><a class="quiet-link" href="master_presets_showcase.html" target="_blank" rel="noopener">查看原始展厅 <span aria-hidden="true">↗</span></a></header>
+<main>
+<div class="page-heading"><div><h1>把输入，调成你的样子。</h1><p>保留熟悉的手感，找到适合每一次表达的候选窗。</p></div><button id="reset" class="subtle-button">恢复预览默认值</button></div>
+<section class="preview-section" aria-label="候选窗实时预览">
+  <div class="section-heading"><h2>实时预览</h2><span class="preview-note"><span class="local-dot"></span>使用实际候选窗渲染</span></div>
+  <div class="preview-layout">
+    <div class="scene" id="scene">
+      <div class="scene-toolbar"><span class="document-icon" aria-hidden="true"></span>随手记 <span class="scene-mode">输入场景</span></div>
+      <div class="writing"><span class="date">今天 · 灵感记录</span><h3>留一点空间，给新的想法。</h3><p>好的工具，让注意力回到文字本身。</p><div class="composition"><span id="committed">试着写下你的下一句</span><span class="caret" aria-hidden="true"></span></div><div class="candidate-viewport"><iframe id="live-preview" title="实际输入法候选窗" src="cand_web.html"></iframe></div><div class="selected-feedback" id="selection-feedback" role="status" aria-live="polite">点击候选词，体验选择反馈。</div></div>
+      <div class="scene-bottom"><span id="composition-label">shurufa</span><span>空格选词 <kbd>Space</kbd><span class="hint-divider"></span>切换候选 <kbd>←</kbd> <kbd>→</kbd></span></div>
+    </div>
+    <div class="inspector"><div class="selected-style"><span class="large-swatch" id="selected-swatch"></span><div><h3 id="style-name">纸白</h3><p id="style-description">柔和纸色，专注文字本身。</p></div></div>
+      <fieldset><legend>主题模式</legend><div class="segmented" id="themes"><button data-theme="0">自动</button><button data-theme="1" aria-pressed="true">浅色</button><button data-theme="2">深色</button></div></fieldset>
+      <fieldset><legend>候选字号 <output id="font-output">16 px</output></legend><input id="font-size" aria-label="候选字号" type="range" min="12" max="24" value="16"><div class="range-ends"><span>小 · 12</span><span>大 · 24</span></div></fieldset>
+      <fieldset><legend>候选数量</legend><div class="segmented" id="counts"><button data-count="5" aria-pressed="true">5 个</button><button data-count="7">7 个</button><button data-count="9">9 个</button></div></fieldset>
+      <label class="switch-row" for="motion"><span>轻柔动效<small>跟随高亮，自然过渡</small></span><input type="checkbox" id="motion" role="switch" checked></label>
+      <p class="inspector-footnote">调整仅保存在此预览。输入法中右键候选窗，可切换已支持的外观。</p>
+    </div>
+  </div>
+</section>
+<section class="typing-section" aria-labelledby="typing-heading"><div class="typing-copy"><h2 id="typing-heading">试一试，才知道合不合适。</h2><p>使用示例拼音，检查字距、选词和长句效果。</p></div><div class="typing-controls"><label class="input-wrap"><span>拼音</span><input id="pinyin" value="shurufa" aria-label="示例拼音" autocomplete="off" spellcheck="false"></label><div class="sample-buttons"><button data-sample="nihao">nihao</button><button data-sample="sheji">sheji</button><button data-sample="changju">长词测试</button></div><p id="input-status" role="status">示例候选演示 · 不连接系统词库</p></div></section>
+<section id="appearance" aria-labelledby="gallery-heading"><div class="section-heading gallery-heading"><div><h2 id="gallery-heading">选择一种表达方式</h2><p>原有风格精修，以及两套全新的日常设计。</p></div><div class="filter" aria-label="风格筛选"><button data-filter="all" aria-pressed="true">全部 <span>14</span></button><button data-filter="new">新设计 <span>2</span></button><button data-filter="classic">原有风格 <span>12</span></button></div></div><div class="style-gallery" id="style-gallery"></div></section>
+<section id="guide" class="guide" hidden><h2>预览与实际输入法</h2><p>本工作台模拟拼音候选，所有候选窗均由 cand_web.html 渲染。右键预览中的候选窗，可测试外观菜单；在此工作台选择的外观不会自动修改系统输入法。</p><p>在实际输入法中，按数字或空格选词；点击候选词会发送原有 pick 消息。系统环境中的不抢焦点、光标定位和 TSF 上屏，需要在 Windows 宿主程序中验证。</p><a href="artifacts/UI-TEST-REPORT.md">查看本轮测试记录 ↗</a></section>
+<footer><span>MMfree IME · 外观工作台</span><span>少一点打扰，多一点表达。</span></footer>
+</main></div><script src="workbench.js"></script></body></html>

@@ -1,0 +1,36 @@
+# Build products
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.map
+*.lib
+*.pch
+
+# Generated screenshots, reports and release builds
+/artifacts/
+/*.png
+/outputs/
+
+# Runtime data and personal vocabulary
+*.log
+*.journal
+/tip_user_words.tsv
+/tip_user_words.tsv.*
+/_cache_*.txt
+/_build.txt
+/_cw.txt
+/_eng.txt
+/_learn.txt
+
+# Local dependencies and editor files
+node_modules/
+.vs/
+.vscode/
+__pycache__/
+*.pyc
+
+# Required vendored SDK import libraries
+!webview2_sdk/**/*.lib

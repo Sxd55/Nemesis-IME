@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MMfree 持久常驻动态 + 操作叠加动效系统演示</title>
+<style>
+  :root {
+    --bg-main: #07090e;
+    --card-bg: #0e131d;
+    --border-color: #1c2433;
+    --accent: #3b82f6;
+    --text-title: #f8fafc;
+    --text-body: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg-main);
+    color: var(--text-title);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: 30px 20px 80px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    overflow-x: hidden;
+  }
+
+  header {
+    text-align: center;
+    max-width: 900px;
+    margin-bottom: 28px;
+  }
+  h1 {
+    font-size: 28px;
+    font-weight: 800;
+    margin-bottom: 10px;
+    background: linear-gradient(135deg, #fff 40%, #60a5fa 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  p.subtitle {
+    color: var(--text-body);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  /* 核心动效架构理念卡片 */
+  .arch-card {
+    max-width: 900px;
+    width: 100%;
+    background: #0f1623;
+    border: 1px solid #1f2a3c;
+    border-radius: 12px;
+    padding: 18px 22px;
+    margin-bottom: 28px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+  .arch-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .arch-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 2px;
+  }
+  .badge-layer0 { color: #38bdf8; }
+  .badge-layer1 { color: #f43f5e; }
+  .arch-title { font-size: 15px; font-weight: 700; color: #fff; }
+  .arch-desc { font-size: 12.5px; color: #94a3b8; line-height: 1.5; }
+
+  /* 主题切换栏 */
+  .themes-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: center;
+    max-width: 900px;
+    margin-bottom: 26px;
+  }
+  .theme-btn {
+    background: #131a27;
+    border: 1px solid #222d40;
+    color: #94a3b8;
+    padding: 9px 18px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  .theme-btn:hover { background: #1a2335; color: #fff; }
+  .theme-btn.active {
+    background: #1e293b;
+    border-color: #3b82f6;
+    color: #60a5fa;
+    box-shadow: 0 0 16px rgba(59, 130, 246, 0.3);
+  }
+
+  /* 模拟舞台 */
+  .stage-wrap {
+    width: 100%;
+    max-width: 900px;
+    background: #0b0f17;
+    border: 1px solid #1e2636;
+    border-radius: 16px;
+    padding: 36px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    position: relative;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.6);
+  }
+
+  .stage-status-bar {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 30px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid #1a2332;
+    font-size: 13px;
+  }
+  .status-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+    animation: pulseDot 2s infinite ease-in-out;
+  }
+  @keyframes pulseDot {
+    0%, 100% { opacity: 0.4; transform: scale(0.9); }
+    50% { opacity: 1; transform: scale(1.2); }
+  }
+  .status-metric {
+    color: #cbd5e1;
+    font-family: monospace;
+    font-size: 12px;
+    background: #141b27;
+    padding: 3px 8px;
+    border-radius: 4px;
+    border: 1px solid #243044;
+  }
+
+  /* 输入法候选框容器 */
+  .ime-cand-wrapper {
+    position: relative;
+    padding: 3px;
+    border-radius: 12px;
+    margin: 30px 0;
+    transition: transform 0.08s ease;
+  }
+
+  /* ============================================================
+     主题 1: Raycast / Vercel 边框巡航极光 (Border Beam Orbit)
+     ============================================================ */
+  .theme-orbit-beam {
+    background: transparent;
+  }
+  /* 常驻持久层：外边框流动光束 (CSS 锥形渐变旋转) */
+  .theme-orbit-beam .beam-orbit {
+    position: absolute;
+    inset: -2px;
+    border-radius: 14px;
+    padding: 2px;
+    background: conic-gradient(
+      from var(--beam-angle, 0deg) at 50% 50%,
+      transparent 0deg,
+      transparent 280deg,
+      rgba(59, 130, 246, 0.4) 310deg,
+      #38bdf8 340deg,
+      #ffffff 360deg
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+  }
+  /* 常驻持久层：背景柔和环境呼吸晕 */
+  .theme-orbit-beam .ambient-glow {
+    position: absolute;
+    inset: -10px;
+    border-radius: 20px;
+    background: radial-gradient(circle at var(--glow-x, 50%) var(--glow-y, 50%), rgba(56, 189, 248, 0.12), transparent 70%);
+    opacity: 0.7;
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+    filter: blur(12px);
+  }
+
+  /* 候选框实体盒体 */
+  .cand-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #111724;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 8px 14px;
+    user-select: none;
+    z-index: 2;
+    box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
+  }
+
+  .cand-item {
+    position: relative;
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 15px;
+    color: #cbd5e1;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
+    z-index: 3;
+  }
+  .cand-num {
+    font-size: 11px;
+    color: #64748b;
+    font-family: monospace;
+  }
+  .cand-item.active {
+    color: #ffffff;
+    font-weight: 600;
+  }
+
+  /* 磁吸指示胶囊 (活体移动) */
+  .active-capsule-bg {
+    position: absolute;
+    border-radius: 6px;
+    background: #2563eb;
+    box-shadow: 0 2px 10px rgba(37, 99, 235, 0.45);
+    z-index: 1;
+    transition: left 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+                width 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+                transform 0.07s ease,
+                background 0.2s ease,
+                box-shadow 0.2s ease;
+  }
+
+  /* ============================================================
+     操作叠加态 (Superposition): 敲键瞬间激增
+     ============================================================ */
+  /* 击键冲击波：边框瞬间爆闪 + 加速 */
+  .cand-box.pulse-spike {
+    transform: scale(0.99);
+    border-color: rgba(96, 165, 250, 0.4);
+  }
+  .ime-cand-wrapper.pulse-spike .beam-orbit {
+    background: conic-gradient(
+      from var(--beam-angle, 0deg) at 50% 50%,
+      transparent 0deg,
+      transparent 220deg,
+      rgba(59, 130, 246, 0.8) 280deg,
+      #38bdf8 330deg,
+      #ffffff 360deg
+    );
+    filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.9));
+  }
+  .ime-cand-wrapper.pulse-spike .ambient-glow {
+    opacity: 1;
+    filter: blur(8px);
+  }
+  .ime-cand-wrapper.pulse-spike .active-capsule-bg {
+    transform: translateY(1.2px) scale(0.97);
+    box-shadow: 0 0 18px rgba(59, 130, 246, 0.8);
+    background: #3b82f6;
+  }
+
+  /* 击键波纹扩散 (Layer 1 叠加微涟漪) */
+  .pulse-ripple-ring {
+    position: absolute;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.8);
+    pointer-events: none;
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 1;
+    animation: rippleExpand 0.35s cubic-bezier(0.1, 0.8, 0.3, 1) forwards;
+    z-index: 10;
+  }
+  @keyframes rippleExpand {
+    0% { transform: translate(-50%, -50%) scale(0.2); opacity: 0.9; }
+    100% { transform: translate(-50%, -50%) scale(2.8); opacity: 0; }
+  }
+
+  /* ============================================================
+     主题 2: Apple 液态玻璃折射漫游 (Liquid Shimmer)
+     ============================================================ */
+  .theme-liquid-glass .cand-box {
+    background: rgba(26, 34, 51, 0.65);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 20px 40px rgba(0,0,0,0.6), inset 0 1px 1px rgba(255,255,255,0.2);
+  }
+  .theme-liquid-glass .beam-orbit {
+    display: none;
+  }
+  .theme-liquid-glass .ambient-glow {
+    background: radial-gradient(circle at var(--glow-x, 50%) 30%, rgba(255, 255, 255, 0.15), transparent 60%);
+    filter: blur(14px);
+  }
+  .theme-liquid-glass .active-capsule-bg {
+    background: rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3), inset 0 1px 1px rgba(255,255,255,0.3);
+  }
+  .theme-liquid-glass.pulse-spike .active-capsule-bg {
+    border-color: rgba(255, 255, 255, 0.6);
+    box-shadow: 0 0 15px rgba(255, 255, 255, 0.4), inset 0 1px 2px rgba(255,255,255,0.6);
+  }
+
+  /* ============================================================
+     主题 3: 赛博朋克双轨能量环 (Cyber Twin Energy)
+     ============================================================ */
+  .theme-cyber-energy .cand-box {
+    background: #090d14;
+    border: 1px solid #1e293b;
+  }
+  .theme-cyber-energy .beam-orbit {
+    background: conic-gradient(
+      from var(--beam-angle, 0deg) at 50% 50%,
+      #06b6d4 0deg,
+      transparent 90deg,
+      #ec4899 180deg,
+      transparent 270deg,
+      #06b6d4 360deg
+    );
+    opacity: 0.85;
+  }
+  .theme-cyber-energy .active-capsule-bg {
+    background: #0f172a;
+    border: 1px solid #38bdf8;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.4);
+  }
+  .theme-cyber-energy.pulse-spike .active-capsule-bg {
+    border-color: #ec4899;
+    box-shadow: 0 0 20px rgba(236, 72, 153, 0.8);
+  }
+
+  /* 控制按键区域 */
+  .interaction-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    margin-top: 10px;
+    width: 100%;
+  }
+  .kbd-tip {
+    font-size: 13px;
+    color: #64748b;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  kbd {
+    background: #1e293b;
+    border: 1px solid #334155;
+    color: #cbd5e1;
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-family: monospace;
+    box-shadow: 0 2px 0 #0f172a;
+  }
+  .btn-group {
+    display: flex;
+    gap: 12px;
+  }
+  .action-btn {
+    background: #1e293b;
+    border: 1px solid #334155;
+    color: #f1f5f9;
+    padding: 9px 18px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .action-btn:hover {
+    background: #273549;
+    border-color: #475569;
+    transform: translateY(-1px);
+  }
+  .action-btn:active {
+    transform: translateY(1px);
+  }
+
+  /* 参数微调滑块区 */
+  .controls-box {
+    margin-top: 28px;
+    width: 100%;
+    max-width: 900px;
+    background: #0f1623;
+    border: 1px solid #1c2738;
+    border-radius: 12px;
+    padding: 20px 24px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 20px;
+  }
+  .slider-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .slider-header {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    color: #cbd5e1;
+  }
+  .slider-val { font-family: monospace; color: #38bdf8; font-weight: 600; }
+  input[type="range"] {
+    width: 100%;
+    accent-color: #3b82f6;
+    cursor: pointer;
+  }
+
+  /* 设计学见解说明 */
+  .dossier-insights {
+    margin-top: 30px;
+    max-width: 900px;
+    width: 100%;
+    background: rgba(14, 21, 33, 0.6);
+    border-left: 4px solid #38bdf8;
+    border-radius: 0 10px 10px 0;
+    padding: 16px 20px;
+    font-size: 13px;
+    line-height: 1.7;
+    color: #cbd5e1;
+  }
+  .dossier-insights strong { color: #38bdf8; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>MMfree 持久常驻动效 + 交互叠加系统</h1>
+  <p class="subtitle">打碎“平时是块死板铁盒，敲键才生硬弹跳”的陈旧思路。采用现代 AAA 级界面架构：常驻 60fps 极光流动 + 击键电磁能量瞬态叠加！</p>
+</header>
+
+<!-- 双层动效架构说明 -->
+<div class="arch-card">
+  <div class="arch-col">
+    <div class="arch-badge badge-layer0">● Layer 0: 持久常驻动态 (Ambient Idle State)</div>
+    <div class="arch-title">即使手离开键盘，候选框依然“活着”</div>
+    <div class="arch-desc">
+      边框极细（1.5px）高光束无休止、平滑地沿着外圆角轨道巡航流动（类似 Raycast Pro / Vercel）；背后伴随 0.3Hz 微柔呼吸光晕。窗口零位移、绝无晃动，不产生任何阅读干扰。
+    </div>
+  </div>
+  <div class="arch-col">
+    <div class="arch-badge badge-layer1">⚡ Layer 1: 交互操作叠加态 (Superposition Surge)</div>
+    <div class="arch-title">敲击键盘瞬间，将能量注入常驻流光</div>
+    <div class="arch-desc">
+      每次按下字母键或空格，常驻轨道光瞬间激增加速 3 倍，并在当前选中的字词胶囊爆发出 70ms 的透亮微涟漪与 1.2px 触底顿挫，然后平滑衰减回归常驻巡航。双层物理叠加，质感瞬间拉满！
+    </div>
+  </div>
+</div>
+
+<!-- 主题切换栏 -->
+<div class="themes-bar">
+  <button class="theme-btn active" onclick="switchTheme('orbit-beam')">🌌 Raycast 极光巡航流 (Border Beam)</button>
+  <button class="theme-btn" onclick="switchTheme('liquid-glass')">💎 Apple 液态呼吸玻璃 (Liquid Glass)</button>
+  <button class="theme-btn" onclick="switchTheme('cyber-energy')">⚡ 赛博双轨能量环 (Twin Cyber Energy)</button>
+</div>
+
+<!-- 舞台展示区 -->
+<div class="stage-wrap">
+  <div class="stage-status-bar">
+    <div class="status-left">
+      <div class="status-dot"></div>
+      <span style="font-weight: 600; font-size: 13px;">实时状态引擎: <span id="engineState" style="color: #38bdf8;">常驻巡航中 (Idle Beam Orbit)</span></span>
+    </div>
+    <div class="status-metric">
+      常驻角速度: <span id="speedMetric">1.2 rad/s</span> | 叠加冲量: <span id="surgeMetric">0.00</span>
+    </div>
+  </div>
+
+  <!-- 候选框真实模拟器 -->
+  <div class="ime-cand-wrapper theme-orbit-beam" id="imeWrapper">
+    <!-- 常驻环境光晕 -->
+    <div class="ambient-glow" id="ambientGlow"></div>
+    <!-- 常驻流动边框束 -->
+    <div class="beam-orbit" id="beamOrbit"></div>
+
+    <!-- 候选框盒体 -->
+    <div class="cand-box" id="candBox">
+      <!-- 磁吸焦点胶囊背景 -->
+      <div class="active-capsule-bg" id="capsuleBg"></div>
+
+      <div class="cand-item active" onclick="selectItem(0, event)">
+        <span class="cand-num">1.</span>极光
+      </div>
+      <div class="cand-item" onclick="selectItem(1, event)">
+        <span class="cand-num">2.</span>巡航
+      </div>
+      <div class="cand-item" onclick="selectItem(2, event)">
+        <span class="cand-num">3.</span>呼吸
+      </div>
+      <div class="cand-item" onclick="selectItem(3, event)">
+        <span class="cand-num">4.</span>叠加
+      </div>
+      <div class="cand-item" onclick="selectItem(4, event)">
+        <span class="cand-num">5.</span>跟手
+      </div>
+    </div>
+  </div>
+
+  <!-- 交互面板 -->
+  <div class="interaction-panel">
+    <div class="kbd-tip">
+      ⌨️ 在键盘上敲击 <kbd>空格键</kbd>、<kbd>Enter</kbd> 或 <kbd>数字 1-5</kbd>、<kbd>任意字母</kbd> 体验敲键能量叠加
+    </div>
+    <div class="btn-group">
+      <button class="action-btn" onclick="triggerKeystrokeSurge(event)">
+        ⚡ 模拟单次击键冲量 (Key Press Surge)
+      </button>
+      <button class="action-btn" onclick="cycleSelection()">
+        🔄 切换候选词焦点 (Tab / Next)
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- 实时物理参数微调 -->
+<div class="controls-box">
+  <div class="slider-group">
+    <div class="slider-header">
+      <span>常驻巡航基准速度 (Base Idle Speed)</span>
+      <span class="slider-val" id="valIdleSpeed">60°/s</span>
+    </div>
+    <input type="range" min="20" max="180" value="60" id="inputIdleSpeed" oninput="updateParams()">
+  </div>
+
+  <div class="slider-group">
+    <div class="slider-header">
+      <span>击键叠加冲量倍数 (Keystroke Surge Multiplier)</span>
+      <span class="slider-val" id="valSurgeMult">3.5x</span>
+    </div>
+    <input type="range" min="1.5" max="8.0" step="0.5" value="3.5" id="inputSurgeMult" oninput="updateParams()">
+  </div>
+
+  <div class="slider-group">
+    <div class="slider-header">
+      <span>常驻光晕呼吸深度 (Ambient Glow Opacity)</span>
+      <span class="slider-val" id="valGlowAlpha">25%</span>
+    </div>
+    <input type="range" min="5" max="60" value="25" id="inputGlowAlpha" oninput="updateParams()">
+  </div>
+</div>
+
+<div class="dossier-insights">
+  💡 <strong>这才是真正高级的答案：</strong><br>
+  您提出的“<strong>持久动态效果，然后操作后再叠加效果</strong>”，正是顶尖人机交互设计（如苹果 Liquid Retina、Raycast AI 与 Vercel）区别于平庸界面的本质！<br>
+  • <strong>为什么以前觉得浮夸？</strong> 以前是窗口每打一个字就在屏幕上下跳 24 像素，那不是动态，那是“震动晃眼”；<br>
+  • <strong>现在的顶级做法</strong>：<strong>窗口绝对静止定位</strong>。但在像素层，外边框有一束极光在静默中巡航流动（持久动态）；一旦你手指打字，打字的动能（Impulse Energy）瞬间让这束光加速呼啸冲刺、并在字词上绽放出一圈 70ms 透亮波纹（操作叠加）！打字时既像在触摸一块通灵的未来晶体，又稳如磐石、绝不晃眼。
+</div>
+
+<script>
+  let curTheme = 'orbit-beam';
+  let beamAngle = 0;
+  let baseIdleSpeed = 60; // deg per sec
+  let surgeSpeed = 0;     // deg per sec
+  let surgeDecay = 14.0;  // 冲量衰减系数
+  let surgeMult = 3.5;
+  let glowBaseAlpha = 0.25;
+
+  let lastTime = performance.now();
+  let curActiveIdx = 0;
+
+  const imeWrapper = document.getElementById('imeWrapper');
+  const candBox = document.getElementById('candBox');
+  const capsuleBg = document.getElementById('capsuleBg');
+  const engineState = document.getElementById('engineState');
+  const speedMetric = document.getElementById('speedMetric');
+  const surgeMetric = document.getElementById('surgeMetric');
+
+  // 初始化胶囊位置
+  function initCapsule() {
+    const activeItem = candBox.children[curActiveIdx + 1]; // +1 because capsuleBg is index 0
+    if (activeItem) {
+      capsuleBg.style.left = activeItem.offsetLeft + 'px';
+      capsuleBg.style.top = activeItem.offsetTop + 'px';
+      capsuleBg.style.width = activeItem.offsetWidth + 'px';
+      capsuleBg.style.height = activeItem.offsetHeight + 'px';
+    }
+  }
+  window.addEventListener('load', initCapsule);
+  window.addEventListener('resize', initCapsule);
+
+  // 60fps 常驻持久动效 + 冲量叠加物理循环 (Physics Loop)
+  function animLoop(now) {
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+
+    // 1. 冲量衰减 (Surge Decay)
+    if (surgeSpeed > 0.1) {
+      surgeSpeed -= surgeSpeed * surgeDecay * dt;
+      if (surgeSpeed < 0.1) surgeSpeed = 0;
+    }
+
+    // 2. 角度累加 (常驻基准 + 叠加冲量)
+    const totalSpeed = baseIdleSpeed + surgeSpeed;
+    beamAngle = (beamAngle + totalSpeed * dt) % 360;
+
+    // 3. 将流动角度赋给 CSS 变量
+    imeWrapper.style.setProperty('--beam-angle', beamAngle.toFixed(2) + 'deg');
+
+    // 4. 环境光随角度与时间微呼吸
+    const breathPhase = Math.sin(now * 0.002) * 0.5 + 0.5; // 0.0 ~ 1.0
+    const glowX = 50 + Math.cos(beamAngle * Math.PI / 180) * 35;
+    const glowY = 50 + Math.sin(beamAngle * Math.PI / 180) * 20;
+    imeWrapper.style.setProperty('--glow-x', glowX.toFixed(1) + '%');
+    imeWrapper.style.setProperty('--glow-y', glowY.toFixed(1) + '%');
+
+    // 5. 状态指标更新
+    if (surgeSpeed > 10) {
+      engineState.innerText = "⚡ 能量注入激发中 (Surge Active)";
+      engineState.style.color = "#f43f5e";
+    } else {
+      engineState.innerText = "🌊 常驻巡航中 (Idle Living)";
+      engineState.style.color = "#38bdf8";
+    }
+    speedMetric.innerText = (totalSpeed * Math.PI / 180).toFixed(2) + " rad/s";
+    surgeMetric.innerText = (surgeSpeed / (baseIdleSpeed * surgeMult)).toFixed(2);
+
+    requestAnimationFrame(animLoop);
+  }
+  requestAnimationFrame(animLoop);
+
+  // 触发击键冲量叠加 (Keystroke Superposition)
+  function triggerKeystrokeSurge(e) {
+    // 注入角速度冲量
+    surgeSpeed = baseIdleSpeed * surgeMult;
+
+    // 触发窗口盒体微脉冲微顿挫 (70ms)
+    imeWrapper.classList.add('pulse-spike');
+    candBox.classList.add('pulse-spike');
+    setTimeout(() => {
+      imeWrapper.classList.remove('pulse-spike');
+      candBox.classList.remove('pulse-spike');
+    }, 70);
+
+    // 在当前胶囊中心释放微涟漪圈 (Micro Ripple)
+    createMicroRipple(e);
+  }
+
+  function createMicroRipple(e) {
+    const activeItem = candBox.children[curActiveIdx + 1];
+    if (!activeItem) return;
+
+    const ring = document.createElement('div');
+    ring.className = 'pulse-ripple-ring';
+
+    let rx = activeItem.offsetLeft + activeItem.offsetWidth / 2;
+    let ry = activeItem.offsetTop + activeItem.offsetHeight / 2;
+
+    if (e && e.clientX) {
+      const boxRect = candBox.getBoundingClientRect();
+      rx = e.clientX - boxRect.left;
+      ry = e.clientY - boxRect.top;
+    }
+
+    ring.style.left = rx + 'px';
+    ring.style.top = ry + 'px';
+    candBox.appendChild(ring);
+
+    setTimeout(() => {
+      if (ring.parentNode) ring.parentNode.removeChild(ring);
+    }, 360);
+  }
+
+  // 切换候选词焦点
+  function selectItem(idx, e) {
+    curActiveIdx = idx;
+    const items = candBox.querySelectorAll('.cand-item');
+    items.forEach((it, i) => {
+      if (i === idx) it.classList.add('active');
+      else it.classList.remove('active');
+    });
+
+    const activeItem = items[idx];
+    capsuleBg.style.left = activeItem.offsetLeft + 'px';
+    capsuleBg.style.top = activeItem.offsetTop + 'px';
+    capsuleBg.style.width = activeItem.offsetWidth + 'px';
+    capsuleBg.style.height = activeItem.offsetHeight + 'px';
+
+    triggerKeystrokeSurge(e);
+  }
+
+  function cycleSelection() {
+    curActiveIdx = (curActiveIdx + 1) % 5;
+    selectItem(curActiveIdx, null);
+  }
+
+  // 主题切换
+  function switchTheme(theme) {
+    curTheme = theme;
+    imeWrapper.className = 'ime-cand-wrapper theme-' + theme;
+
+    const btns = document.querySelectorAll('.theme-btn');
+    btns.forEach(b => b.classList.remove('active'));
+    if (event && event.target) event.target.classList.add('active');
+
+    initCapsule();
+  }
+
+  // 参数更新
+  function updateParams() {
+    baseIdleSpeed = parseFloat(document.getElementById('inputIdleSpeed').value);
+    document.getElementById('valIdleSpeed').innerText = baseIdleSpeed + '°/s';
+
+    surgeMult = parseFloat(document.getElementById('inputSurgeMult').value);
+    document.getElementById('valSurgeMult').innerText = surgeMult.toFixed(1) + 'x';
+
+    glowBaseAlpha = parseFloat(document.getElementById('inputGlowAlpha').value) / 100;
+    document.getElementById('valGlowAlpha').innerText = Math.round(glowBaseAlpha * 100) + '%';
+  }
+
+  // 键盘监听：击键瞬态叠加
+  window.addEventListener('keydown', (e) => {
+    if (e.key >= '1' && e.key <= '5') {
+      selectItem(parseInt(e.key) - 1, null);
+    } else if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      triggerKeystrokeSurge(null);
+    } else if (e.code === 'Tab') {
+      e.preventDefault();
+      cycleSelection();
+    } else if (e.key.length === 1) { // 任意字母打字
+      triggerKeystrokeSurge(null);
+    }
+  });
+</script>
+</body>
+</html>

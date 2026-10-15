@@ -1,0 +1,31 @@
+/* Shared candidate refinements; embedded into cand_web.html by build-ui.cjs. */
+#stage { padding: 24px 32px 32px 24px; max-width: 1390px; }
+.cand-box { max-width: 1328px; min-width: 0; }
+.cand-box[hidden] { display: none; }
+.cand-list { min-width: 0; flex-wrap: wrap; max-width: 1240px; }
+.cand-item { appearance: none; background: transparent; font-family: inherit; flex-shrink: 0; }
+.cand-text { max-width: 440px; overflow: hidden; text-overflow: ellipsis; }
+.cand-item:focus-visible, button:focus-visible { outline: 2px solid #65a7ff; outline-offset: 2px; }
+.cand-item:hover { transform: none; background-color: color-mix(in srgb, var(--fg) 8%, transparent); }
+.cand-idx { font-variant-numeric: tabular-nums; opacity: 1; }
+.p-monet .cand-item.active { animation: none; }
+.p-paper { --bg: #faf8f2; --fg: #343b35; --idx: #626b60; --bd: #d3d8cb; --bw: 1px; --r: 12px; --sh: 0 10px 24px -12px #1a302244; --hbg: #255f49; --hfg: #fff; --hsh: none; --hr: 7px; padding: 7px 9px; }
+body.dark-theme .p-paper { --bg: #272b26; --fg: #e9ece1; --idx: #b2bcac; --bd: #4b5546; --hbg: #b8d6ac; --hfg: #1e3223; }
+.p-ink { --bg: #171e27; --fg: #e3e9f0; --idx: #a3b1c3; --bd: #354253; --bw: 1px; --r: 10px; --sh: 0 10px 24px -10px #030a184d; --hbg: #c5d9fa; --hfg: #192b45; --hsh: none; --hr: 5px; padding: 7px 9px; }
+body.light-theme .p-ink { --bg: #eff3f9; --fg: #253448; --idx: #53657d; --bd: #c8d3e2; --hbg: #294e7c; --hfg: #fff; }
+.p-paper .cand-item, .p-ink .cand-item { padding: 5px 10px; }
+.web-menu { width: 354px; padding: 14px; border-radius: 14px; box-shadow: 0 14px 32px -10px #0008; }
+.menu-title { font-size: 13px; padding: 2px 4px 12px; letter-spacing: 0; text-transform: none; color: #dde5ee; }
+body.light-theme .menu-title { color: #303d4b; }
+.menu-grid { gap: 5px; }
+.menu-style-btn { min-height: 32px; padding: 6px 8px; font-size: 12px; }
+.style-swatch { width: 12px; height: 12px; border-radius: 4px; flex-shrink: 0; background: var(--swatch); box-shadow: inset 0 0 0 1px #8885; }
+.menu-label { color: #bfcbd8; }
+body.light-theme .menu-label { color: #4a5869; }
+.menu-row { padding: 9px 2px; }
+.t-btn { min-height: 28px; }
+.menu-action { border: 0; font-family: inherit; min-height: 30px; color: #c5cfde; }
+body.light-theme .menu-action { color: #46566a; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

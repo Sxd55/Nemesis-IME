@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<style>
+  :root {
+    --cand-font-size: 14px;
+    --cand-idx-size: 11px;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  html, body {
+    background: transparent !important;
+    overflow: hidden;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    padding: 6px 12px; /* 充足安全呼吸留白，绝不切断外阴影与发�?*/
+  }
+
+  /* 基础候选框容器：自然适应内容高，文字上下舒展不削笔画 */
+  .cand-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    position: relative;
+    cursor: default;
+    line-height: 1.35;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease;
+  }
+
+  /* 候选项列表容器 */
+  .cand-list {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  /* 单个候选项：文字上下完整，无截�?*/
+  .cand-item {
+    font-size: var(--cand-font-size);
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    transition: all 0.15s ease;
+    cursor: pointer;
+    white-space: nowrap;
+    line-height: 1.35;
+  }
+  .cand-idx {
+    font-size: var(--cand-idx-size);
+    opacity: 0.65;
+    line-height: 1.35;
+  }
+  .cand-text {
+    font-size: var(--cand-font-size);
+    font-weight: 500;
+    line-height: 1.35;
+  }
+
+  /* 翻页指示�?*/
+  .cand-pager {
+    font-size: var(--cand-idx-size);
+    opacity: 0.45;
+    margin-left: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+    line-height: 1.35;
+  }
+  .cand-pager:empty {
+    display: none;
+  }
+
+  /* ==================== 0. 极光巡航 (Magic UI: Border Beam) ==================== */
+  .box-border-beam {
+    background: rgba(14, 18, 27, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    color: #d1d5db;
+  }
+  body.light-theme .box-border-beam {
+    background: #fcfdff;
+    border: 1px solid #dbeafe;
+    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.14);
+    color: #1e293b;
+  }
+  /* GPU Compositor 硬件加�?60fps 旋转流光层，永不丢帧，永不卡�?*/
+  .beam-track {
+    position: absolute;
+    inset: -1.5px;
+    border-radius: 8.5px;
+    overflow: hidden;
+    pointer-events: none;
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    padding: 2px;
+  }
+  .beam-spinner {
+    position: absolute;
+    width: 250%;
+    height: 250%;
+    left: -75%;
+    top: -75%;
+    background: conic-gradient(transparent 0deg, transparent 270deg, #38bdf8 315deg, #818cf8 360deg);
+    animation: beamSpin 3.2s linear infinite;
+  }
+  @keyframes beamSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  .box-border-beam .cand-item.active {
+    background: rgba(56, 189, 248, 0.2);
+    color: #ffffff;
+    font-weight: 600;
+  }
+  body.light-theme .box-border-beam .cand-item.active {
+    background: #dbeafe;
+    border: 1px solid #2563eb;
+    color: #0f3787 !important;
+  }
+
+  /* ==================== 1. Raycast 极简磁吸 ==================== */
+  .box-raycast {
+    background: #11141c;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 8px 20px rgba(0, 0, 0, 0.6);
+    border-radius: 7px;
+    color: #f1f5f9;
+  }
+  body.light-theme .box-raycast {
+    background: #fafafc;
+    border: 1px solid #d1d5db;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.08);
+    color: #1f2937;
+  }
+  .box-raycast .cand-item.active {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    font-weight: 600;
+    border-left: 2px solid #f43f5e;
+    animation: raycastGlow 2s infinite ease-in-out alternate;
+  }
+  @keyframes raycastGlow {
+    from { border-left-color: #f43f5e; box-shadow: inset 2px 0 6px rgba(244, 63, 94, 0.25); }
+    to { border-left-color: #fb7185; box-shadow: inset 2px 0 10px rgba(244, 63, 94, 0.5); }
+  }
+  body.light-theme .box-raycast .cand-item.active {
+    background: #e2e8f0;
+    border-left: 2px solid #e11d48;
+    color: #0f1118 !important;
+  }
+
+  /* ==================== 2. Linear 靛紫星芒 ==================== */
+  .box-linear {
+    background: #08090a;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.7);
+    position: relative;
+    overflow: hidden;
+    color: #e2e8f0;
+  }
+  body.light-theme .box-linear {
+    background: #fafafc;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 6px 20px rgba(94, 106, 210, 0.12);
+    color: #1e1b4b;
+  }
+  .linear-shimmer {
+    position: absolute;
+    top: 0; left: -100%; width: 100%; height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.15), transparent);
+    transform: skewX(-25deg);
+    pointer-events: none;
+    animation: shimmerMove 3.2s infinite ease-in-out;
+  }
+  @keyframes shimmerMove { 0% { left: -120%; } 40%, 100% { left: 220%; } }
+  .box-linear .cand-item.active {
+    background: rgba(94, 106, 210, 0.25);
+    color: #ffffff;
+    font-weight: 600;
+    border: 1px solid #6366f1;
+  }
+  body.light-theme .box-linear .cand-item.active {
+    background: #e0e7ff;
+    border: 1px solid #4f46e5;
+    color: #4338ca !important;
+  }
+
+  /* ==================== 3. Spotlight 轨迹激�?==================== */
+  .box-spotlight {
+    background: #0d1117;
+    border: 1px solid rgba(48, 54, 61, 0.7);
+    border-radius: 7px;
+    position: relative;
+    color: #e6edf3;
+  }
+  body.light-theme .box-spotlight {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    color: #0f172a;
+  }
+  .spotlight-radial {
+    position: absolute; width: 60px; height: 26px; left: 10px; top: 3px;
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.38) 0%, transparent 70%);
+    pointer-events: none; filter: blur(3px);
+    animation: spotPulse 2s infinite ease-in-out;
+  }
+  @keyframes spotPulse {
+    0%, 100% { opacity: 0.6; transform: scale(0.95); }
+    50% { opacity: 1; transform: scale(1.05); }
+  }
+  .box-spotlight .cand-item.active {
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid #0284c7;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  body.light-theme .box-spotlight .cand-item.active {
+    background: #e0f2fe;
+    border: 1px solid #0284c7;
+    color: #075985 !important;
+  }
+
+  /* ==================== 4. Aura 全景微光 ==================== */
+  .box-aura {
+    background: #10121a;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    position: relative;
+    overflow: hidden;
+    color: #f1f5f9;
+  }
+  body.light-theme .box-aura {
+    background: #fefcff;
+    border: 1px solid #fbcfe8;
+    color: #1e1b4b;
+  }
+  .aura-halo {
+    position: absolute; inset: -1.5px; border-radius: 9.5px; overflow: hidden; padding: 2px;
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude;
+    pointer-events: none; opacity: 0.9;
+  }
+  .aura-spinner {
+    position: absolute; width: 250%; height: 250%; left: -75%; top: -75%;
+    background: conic-gradient(#f43f5e, #ec4899, #8b5cf6, #3b82f6, #10b981, #f59e0b, #f43f5e);
+    animation: auraSpin 4s linear infinite;
+  }
+  @keyframes auraSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  .box-aura .cand-item.active {
+    background: rgba(236, 72, 153, 0.25);
+    border: 1px solid #ec4899;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  body.light-theme .box-aura .cand-item.active {
+    background: #fce7f3;
+    border: 1px solid #db2777;
+    color: #9d174d !important;
+  }
+
+  /* ==================== 5. Win11 Fluent 原生 ==================== */
+  .box-fluent {
+    background: #202024;
+    border: 1px solid #38383e;
+    border-radius: 7px;
+    color: #ffffff;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  }
+  body.light-theme .box-fluent {
+    background: #fcfcfd;
+    border: 1px solid #e2e8f0;
+    color: #18181b;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+  }
+  .box-fluent .cand-item.active {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+    font-weight: 600;
+    border-left: 2px solid #0078d4;
+  }
+  body.light-theme .box-fluent .cand-item.active {
+    background: #eceff4;
+    border-left: 2px solid #0067c0;
+    color: #12141a !important;
+  }
+
+  /* ==================== 6. Liquid Glass 苹果玻璃（果冻流体微光） ==================== */
+  .box-glass {
+    background: rgba(30, 30, 35, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    backdrop-filter: blur(16px);
+    border-radius: 8px;
+    color: #ffffff;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+  }
+  body.light-theme .box-glass {
+    background: rgba(248, 249, 252, 0.90);
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    color: #18181b;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+  }
+  .box-glass .cand-item.active {
+    background: linear-gradient(135deg, #007aff, #0051a8);
+    color: #ffffff !important;
+    font-weight: 600;
+    border-radius: 5px;
+    box-shadow: 0 2px 8px rgba(0, 122, 255, 0.38);
+    position: relative;
+    overflow: hidden;
+  }
+  /* 液态玻璃专属动态掠�?*/
+  .box-glass .cand-item.active::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+    transform: translateX(-100%);
+    animation: glassShimmer 2.5s infinite ease-in-out;
+  }
+  @keyframes glassShimmer {
+    0% { transform: translateX(-100%); }
+    50%, 100% { transform: translateX(100%); }
+  }
+
+  /* ==================== 7. NeoBrutalism 新野兽派 ==================== */
+  .box-brutal {
+    background: #181818;
+    border: 2px solid #ffe600;
+    border-radius: 5px;
+    color: #ffffff;
+    box-shadow: 3px 3px 0px #ffe600;
+  }
+  body.light-theme .box-brutal {
+    background: #fffdf8;
+    border: 2px solid #111111;
+    color: #111111;
+    box-shadow: 3px 3px 0px #111111;
+  }
+  .box-brutal .cand-item.active {
+    background: #ffe600;
+    color: #111111 !important;
+    font-weight: 700;
+  }
+
+  /* ==================== 8. Retro CRT 赛博终端 ==================== */
+  .box-crt {
+    background: #050c07;
+    border: 1px solid #00ff66;
+    border-radius: 4px;
+    color: #00ff66;
+    font-family: ui-monospace, Consolas, monospace;
+    box-shadow: 0 0 14px rgba(0, 255, 102, 0.3);
+  }
+  body.light-theme .box-crt {
+    background: #050c07;
+    border: 1px solid #00ff66;
+    color: #00ff66;
+  }
+  .box-crt .cand-item.active {
+    background: #00ff66;
+    color: #050c07 !important;
+    font-weight: 700;
+  }
+
+  /* ==================== 9. Muji 和纸 ==================== */
+  .box-muji {
+    background: #1c1a18;
+    border: 1px solid #3c3834;
+    border-radius: 6px;
+    color: #e5e5e5;
+  }
+  body.light-theme .box-muji {
+    background: #f7f5ee;
+    border: 1px solid #e3ddd0;
+    color: #2d2621;
+    box-shadow: 0 3px 12px rgba(78, 65, 55, 0.08);
+  }
+  .box-muji .cand-item.active {
+    background: rgba(200, 75, 49, 0.25);
+    color: #ffffff;
+    font-weight: 600;
+    border-bottom: 2px solid #c84b31;
+  }
+  body.light-theme .box-muji .cand-item.active {
+    background: #ece8de;
+    border-bottom: 2px solid #c84b31;
+    color: #b4321e !important;
+  }
+
+  /* ==================== 10. Neumorphism 新拟�?==================== */
+  .box-neu {
+    background: #22252c;
+    border: 1px solid #30343e;
+    border-radius: 8px;
+    color: #cbd5e1;
+    box-shadow: -3px -3px 8px rgba(255, 255, 255, 0.04), 3px 3px 8px rgba(0, 0, 0, 0.5);
+  }
+  body.light-theme .box-neu {
+    background: #e6e9ef;
+    border: 1px solid #dbe0e8;
+    color: #2d3748;
+    box-shadow: -3px -3px 7px #ffffff, 3px 3px 8px #c5c9d3;
+  }
+  .box-neu .cand-item.active {
+    background: #1a1c22;
+    color: #60a5fa;
+    box-shadow: inset 2px 2px 4px rgba(0, 0, 0, 0.5);
+  }
+  body.light-theme .box-neu .cand-item.active {
+    background: #dce0e8;
+    box-shadow: inset 2px 2px 4px #b8bdca, inset -2px -2px 4px #ffffff;
+    color: #141923 !important;
+  }
+
+  /* ==================== �?Web 自定义零失焦右键菜单 ==================== */
+  .web-menu {
+    display: none;
+    margin-top: 6px;
+    background: rgba(18, 22, 31, 0.95);
+    backdrop-filter: blur(24px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6);
+    border-radius: 10px;
+    padding: 8px;
+    width: 320px;
+    animation: menuFadeIn 0.15s ease-out;
+  }
+  body.light-theme .web-menu {
+    background: rgba(252, 253, 255, 0.96);
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14);
+  }
+  @keyframes menuFadeIn {
+    from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1.0); }
+  }
+  .menu-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.45);
+    padding: 4px 8px 6px;
+    letter-spacing: 0.5px;
+  }
+  body.light-theme .menu-title {
+    color: rgba(0, 0, 0, 0.45);
+  }
+  .menu-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    margin-bottom: 6px;
+  }
+  .menu-style-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.05);
+    color: #e2e8f0;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.12s;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body.light-theme .menu-style-btn {
+    background: rgba(0, 0, 0, 0.04);
+    color: #1e293b;
+  }
+  .menu-style-btn:hover {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.4);
+    color: #38bdf8;
+    transform: scale(1.02);
+  }
+  body.light-theme .menu-style-btn:hover {
+    background: #e0f2fe;
+    border-color: #38bdf8;
+    color: #0284c7;
+  }
+  .menu-style-btn.selected {
+    background: rgba(56, 189, 248, 0.25);
+    border-color: #38bdf8;
+    color: #38bdf8;
+    font-weight: 600;
+  }
+  body.light-theme .menu-style-btn.selected {
+    background: #bae6fd;
+    border-color: #0284c7;
+    color: #0369a1;
+  }
+  .menu-divider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.08);
+    margin: 6px 0;
+  }
+  body.light-theme .menu-divider {
+    background: rgba(0, 0, 0, 0.08);
+  }
+  .menu-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 3px 6px;
+  }
+  .menu-label {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.6);
+  }
+  body.light-theme .menu-label {
+    color: rgba(0, 0, 0, 0.6);
+  }
+  .theme-btns {
+    display: flex;
+    gap: 4px;
+  }
+  .t-btn {
+    padding: 3px 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.06);
+    color: #cbd5e1;
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  body.light-theme .t-btn {
+    background: rgba(0, 0, 0, 0.05);
+    border-color: rgba(0, 0, 0, 0.1);
+    color: #334155;
+  }
+  .t-btn:hover, .t-btn.selected {
+    background: #38bdf8;
+    color: #0f172a;
+    font-weight: 600;
+    border-color: #38bdf8;
+  }
+  .menu-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .menu-action {
+    flex: 1;
+    text-align: center;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    color: #94a3b8;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  body.light-theme .menu-action {
+    background: rgba(0, 0, 0, 0.05);
+    color: #475569;
+  }
+  .menu-action:hover {
+    background: rgba(56, 189, 248, 0.15);
+    color: #38bdf8;
+  }
+</style>
+</head>
+<body>
+
+  <!-- 候选窗口主体：彻底移除左侧字母回显，纯粹呈现候选条 -->
+  <div id="cand-box" class="cand-box box-border-beam">
+    <!-- 专属动效装饰�?-->
+    <div id="beam-track" class="beam-track" style="display:none;">
+      <div class="beam-spinner"></div>
+    </div>
+    <div id="linear-shimmer" class="linear-shimmer" style="display:none;"></div>
+    <div id="spotlight-radial" class="spotlight-radial" style="display:none;"></div>
+    <div id="aura-halo" class="aura-halo" style="display:none;">
+      <div class="aura-spinner"></div>
+    </div>
+
+    <div id="cand-list" class="cand-list"></div>
+    <div id="cand-pager" class="cand-pager">◀ �?/div>
+  </div>
+
+  <!-- �?Web 零失焦右键菜�?(绝对不调�?Win32 菜单，绝不丢失打字焦�? -->
+  <div id="web-menu" class="web-menu">
+    <div class="menu-title">🎨 风格预设快速切�?(Showcase Presets)</div>
+    <div class="menu-grid" id="menu-styles"></div>
+    <div class="menu-divider"></div>
+    <div class="menu-row">
+      <span class="menu-label">🌓 主题模式</span>
+      <div class="theme-btns">
+        <button class="t-btn" id="t-btn-0" onclick="selectTheme(0)">跟随系统</button>
+        <button class="t-btn" id="t-btn-1" onclick="selectTheme(1)">浅色</button>
+        <button class="t-btn" id="t-btn-2" onclick="selectTheme(2)">深色</button>
+      </div>
+    </div>
+    <div class="menu-divider"></div>
+    <div class="menu-footer">
+      <div class="menu-action" onclick="openSettings()">�?设置中心...</div>
+      <div class="menu-action" onclick="openDataFolder()">📁 数据目录...</div>
+      <div class="menu-action" onclick="closeMenu()">�?关闭</div>
+    </div>
+  </div>
+
+<script>
+  // 11 大预设配置：100% 毫无偏差对齐 master_presets_showcase.html
+  const stylesInfo = [
+    { id: 0, class: "box-border-beam", name: "0. 极光巡航", icon: "🌌" },
+    { id: 1, class: "box-raycast",     name: "1. 极简磁吸", icon: "💎" },
+    { id: 2, class: "box-linear",      name: "2. 靛紫星芒", icon: "�? },
+    { id: 3, class: "box-spotlight",   name: "3. 轨迹激�?, icon: "🎯" },
+    { id: 4, class: "box-aura",        name: "4. 全景微光", icon: "🌈" },
+    { id: 5, class: "box-fluent",      name: "5. 现代原生", icon: "💻" },
+    { id: 6, class: "box-glass",       name: "6. 苹果玻璃", icon: "🍎" },
+    { id: 7, class: "box-brutal",      name: "7. 新野兽派", icon: "💥" },
+    { id: 8, class: "box-crt",         name: "8. 赛博终端", icon: "📟" },
+    { id: 9, class: "box-muji",        name: "9. 和纸禅意", icon: "📜" },
+    { id: 10, class: "box-neu",        name: "10. 新拟�?,  icon: "🗿" }
+  ];
+
+  const candBox = document.getElementById("cand-box");
+  const candList = document.getElementById("cand-list");
+  const candPager = document.getElementById("cand-pager");
+  const beamTrack = document.getElementById("beam-track");
+  const linearShimmer = document.getElementById("linear-shimmer");
+  const spotlightRadial = document.getElementById("spotlight-radial");
+  const auraHalo = document.getElementById("aura-halo");
+  const webMenu = document.getElementById("web-menu");
+  const menuStyles = document.getElementById("menu-styles");
+
+  let currentStyleId = 0;
+  let isMenuOpen = false;
+
+  // 动态构建右键菜单预设选项
+  stylesInfo.forEach(st => {
+    const btn = document.createElement("button");
+    btn.className = "menu-style-btn" + (st.id === 0 ? " selected" : "");
+    btn.id = "style-btn-" + st.id;
+    btn.innerHTML = `<span>${st.icon}</span> <span>${st.name}</span>`;
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      selectStyle(st.id);
+    };
+    menuStyles.appendChild(btn);
+  });
+
+  function notifyHost(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    }
+  }
+
+  function pickIndex(idx) {
+    notifyHost({ action: "pick", index: idx });
+  }
+
+  function selectStyle(newStyle) {
+    currentStyleId = newStyle;
+    if (window.__lastState) {
+      window.__lastState.style = newStyle;
+      applyStyleClass(newStyle);
+    }
+    // 更新菜单高亮
+    document.querySelectorAll(".menu-style-btn").forEach(b => b.classList.remove("selected"));
+    const activeBtn = document.getElementById("style-btn-" + newStyle);
+    if (activeBtn) activeBtn.classList.add("selected");
+
+    closeMenu();
+    notifyHost({ action: "saveStyle", style: newStyle });
+  }
+
+  function selectTheme(mode) {
+    document.querySelectorAll(".t-btn").forEach(b => b.classList.remove("selected"));
+    const btn = document.getElementById("t-btn-" + mode);
+    if (btn) btn.classList.add("selected");
+    notifyHost({ action: "saveTheme", theme: mode });
+  }
+
+  function openSettings() {
+    closeMenu();
+    notifyHost({ action: "openSettings" });
+  }
+
+  function openDataFolder() {
+    closeMenu();
+    notifyHost({ action: "openDataFolder" });
+  }
+
+  function closeMenu() {
+    if (!isMenuOpen) return;
+    isMenuOpen = false;
+    webMenu.style.display = "none";
+    reportSize();
+  }
+
+  function openMenu() {
+    isMenuOpen = true;
+    webMenu.style.display = "block";
+    reportSize();
+  }
+
+  // 拦截右键菜单：纯 Web 展开，彻底告�?Win32 菜单与焦点丢�?BUG�?  window.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (isMenuOpen) {
+      closeMenu();
+    } else {
+      openMenu();
+    }
+  });
+
+  // 点击外部收起菜单
+  window.addEventListener("click", (e) => {
+    if (isMenuOpen && !webMenu.contains(e.target) && !candBox.contains(e.target)) {
+      closeMenu();
+    }
+  });
+
+  function applyStyleClass(stIdx) {
+    stIdx = (stIdx >= 0 && stIdx <= 10) ? stIdx : 0;
+    candBox.className = "cand-box " + stylesInfo[stIdx].class;
+
+    beamTrack.style.display = (stIdx === 0) ? "block" : "none";
+    linearShimmer.style.display = (stIdx === 2) ? "block" : "none";
+    spotlightRadial.style.display = (stIdx === 3) ? "block" : "none";
+    auraHalo.style.display = (stIdx === 4) ? "block" : "none";
+
+    document.querySelectorAll(".menu-style-btn").forEach(b => b.classList.remove("selected"));
+    const b = document.getElementById("style-btn-" + stIdx);
+    if (b) b.classList.add("selected");
+  }
+
+  function reportSize() {
+    const boxRect = candBox.getBoundingClientRect();
+    // 左右各留 24px (12px * 2)，上下各�?14px，确保阴影、发光与翻页按钮 100% 完整舒展，永不截�?    let totalW = Math.ceil(boxRect.width + 24);
+    let totalH = Math.ceil(boxRect.height + 14);
+
+    if (isMenuOpen) {
+      const menuRect = webMenu.getBoundingClientRect();
+      totalW = Math.max(totalW, Math.ceil(menuRect.width + 24));
+      totalH = Math.ceil(boxRect.height + menuRect.height + 24);
+    }
+
+    notifyHost({
+      action: "resize",
+      width: totalW,
+      height: totalH
+    });
+  }
+
+  window.updateState = function(state) {
+    window.__lastState = state;
+
+    // 1. 设置深浅主题
+    if (state.dark) {
+      document.body.className = "dark-theme";
+    } else {
+      document.body.className = "light-theme";
+    }
+
+    // 2. 动态自适应字号
+    if (state.fontSize && state.fontSize >= 12 && state.fontSize <= 24) {
+      const fs = state.fontSize;
+      document.documentElement.style.setProperty("--cand-font-size", fs + "px");
+      document.documentElement.style.setProperty("--cand-idx-size", Math.max(10, fs - 3) + "px");
+    }
+
+    // 3. 切换预设样式
+    currentStyleId = (state.style >= 0 && state.style <= 10) ? state.style : 0;
+    applyStyleClass(currentStyleId);
+
+    // 4. 候选项列表（彻底无左侧拼音占用，纯净展现候选）
+    candList.innerHTML = "";
+    const items = state.items || [];
+    const cur = state.cur || 0;
+    const noIndex = state.noIndex || false;
+
+    items.forEach((item, idx) => {
+      const el = document.createElement("div");
+      el.className = "cand-item" + (idx === cur ? " active" : "");
+      el.onclick = () => pickIndex(idx);
+
+      if (!noIndex) {
+        const spanIdx = document.createElement("span");
+        spanIdx.className = "cand-idx";
+        if (currentStyleId === 8) {
+          spanIdx.textContent = "[" + (idx + 1) + "]";
+        } else {
+          spanIdx.textContent = (idx + 1) + ".";
+        }
+        el.appendChild(spanIdx);
+      }
+
+      const spanText = document.createElement("span");
+      spanText.className = "cand-text";
+      spanText.textContent = item;
+      el.appendChild(spanText);
+
+      candList.appendChild(el);
+    });
+
+    // Spotlight 聚光灯跟�?active �?    if (currentStyleId === 3 && items.length > 0) {
+      const activeEl = candList.children[cur];
+      if (activeEl) {
+        const rBox = candBox.getBoundingClientRect();
+        const rItem = activeEl.getBoundingClientRect();
+        spotlightRadial.style.left = (rItem.left - rBox.left + rItem.width / 2 - 30) + "px";
+        spotlightRadial.style.top = (rItem.top - rBox.top + rItem.height / 2 - 13) + "px";
+      }
+    }
+
+    // 5. 翻页页脚
+    if (state.pages > 1) {
+      const curPage = (state.page || 0) + 1;
+      candPager.textContent = curPage + "/" + state.pages + " �?;
+      candPager.style.display = "block";
+    } else {
+      candPager.textContent = "";
+      candPager.style.display = "none";
+    }
+
+    // 彻底移除生硬的整框抖�?pulseKick，保持输入条优雅稳固�?    // 6. 汇报真实安全尺寸
+    reportSize();
+  };
+</script>
+<script>
+window.addEventListener('DOMContentLoaded', () => {
+    window.updateState({
+        style: 6,
+        dark: false,
+        fontSize: 14,
+        cur: 0,
+        page: 0,
+        pages: 9,
+        items: ['��������', '�������', '�����', '���', '��������', '�������', '������']
+    });
+});
+</script>
+</body>
+</html>
+

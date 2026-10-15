@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MMfree 风格化动效方案全景展示与交互体验</title>
+<style>
+  :root {
+    --bg-dark: #0d1117;
+    --card-dark: #161b22;
+    --border-dark: #30363d;
+    --accent: #2563eb;
+    --text-main: #f0f6fc;
+    --text-sub: #8b949e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #090d16;
+    color: var(--text-main);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: 30px 20px 80px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  header {
+    text-align: center;
+    max-width: 900px;
+    margin-bottom: 36px;
+  }
+  h1 { font-size: 32px; font-weight: 700; margin-bottom: 12px; background: linear-gradient(135deg, #60a5fa, #a855f7, #ec4899); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  p.subtitle { color: var(--text-sub); font-size: 15px; line-height: 1.6; }
+
+  /* 风格切换 Tab */
+  .tabs-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+    max-width: 920px;
+    margin-bottom: 30px;
+  }
+  .tab-btn {
+    background: #1e293b;
+    border: 1px solid #334155;
+    color: #94a3b8;
+    padding: 9px 16px;
+    border-radius: 20px;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .tab-btn:hover { background: #334155; color: #fff; transform: translateY(-1px); }
+  .tab-btn.active {
+    background: linear-gradient(135deg, #3b82f6, #6366f1);
+    border-color: #60a5fa;
+    color: #fff;
+    box-shadow: 0 4px 14px rgba(59, 130, 246, 0.4);
+  }
+
+  /* 主工作区展示卡片 */
+  .demo-stage {
+    width: 100%;
+    max-width: 920px;
+    background: #111827;
+    border: 1px solid #1f2937;
+    border-radius: 18px;
+    padding: 32px;
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
+    margin-bottom: 36px;
+  }
+  .stage-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    border-bottom: 1px solid #1f2937;
+    padding-bottom: 20px;
+    margin-bottom: 28px;
+  }
+  .stage-title { font-size: 22px; font-weight: 600; color: #fff; margin-bottom: 6px; }
+  .stage-meta { font-size: 13px; color: #9ca3af; line-height: 1.5; }
+  .stage-badge {
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(99, 102, 241, 0.15);
+    color: #818cf8;
+    border: 1px solid rgba(99, 102, 241, 0.3);
+  }
+
+  /* 模拟打字画布 */
+  .canvas-box {
+    min-height: 220px;
+    background: #030712;
+    border-radius: 14px;
+    border: 1px dashed #374151;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+    padding: 40px 20px;
+  }
+  .typing-trigger-tip {
+    font-size: 13px;
+    color: #6b7280;
+    margin-bottom: 24px;
+    user-select: none;
+  }
+  .action-buttons {
+    display: flex;
+    gap: 12px;
+    margin-top: 24px;
+  }
+  .act-btn {
+    background: #1f2937;
+    border: 1px solid #374151;
+    color: #d1d5db;
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .act-btn:hover { background: #374151; color: #fff; }
+
+  /* 候选框基础骨架 */
+  .cand-box {
+    position: relative;
+    user-select: none;
+    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .cand-items {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-size: 18px;
+    position: relative;
+    z-index: 2;
+  }
+  .cand-item {
+    padding: 6px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .cand-num { font-size: 13px; opacity: 0.65; }
+
+  /* [风格 1: 苹果液态玻璃] Liquid Glass */
+  .theme-liquid {
+    background: rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 16px;
+    padding: 10px 18px;
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.35), inset 0 1px 2px rgba(255, 255, 255, 0.6);
+    color: #ffffff;
+    overflow: hidden;
+  }
+  .theme-liquid .cand-item.active {
+    background: rgba(255, 255, 255, 0.26);
+    border-radius: 10px;
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.6), 0 4px 12px rgba(0, 0, 0, 0.15);
+  }
+  .theme-liquid.sweep-active::after {
+    content: '';
+    position: absolute;
+    top: -50%;
+    left: -60%;
+    width: 40%;
+    height: 200%;
+    background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.45) 50%, rgba(255,255,255,0) 100%);
+    transform: rotate(25deg);
+    animation: liquidSweep 0.55s ease-out forwards;
+    pointer-events: none;
+    z-index: 5;
+  }
+  @keyframes liquidSweep {
+    0% { left: -60%; }
+    100% { left: 140%; }
+  }
+
+  /* [风格 2: Linear 极客暗黑] Linear Engineering */
+  .theme-linear {
+    background: #0f1015;
+    border: 1px solid #272832;
+    border-radius: 8px;
+    padding: 8px 16px;
+    color: #e2e8f0;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.7);
+    position: relative;
+  }
+  .theme-linear .cand-item.active {
+    background: #1c1d27;
+    color: #60a5fa;
+    border-left: 2px solid #3b82f6;
+    border-radius: 4px;
+  }
+  .theme-linear.beam-active::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: 8px;
+    padding: 1.5px;
+    background: conic-gradient(from 0deg, transparent 70%, #60a5fa 90%, #93c5fd 95%, transparent 100%);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    animation: linearLaser 0.65s linear forwards;
+    pointer-events: none;
+  }
+  @keyframes linearLaser {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+
+  /* [风格 3: 新野兽派] Neo-Brutalism */
+  .theme-brutal {
+    background: #ffeb3b;
+    border: 3.5px solid #000;
+    border-radius: 0;
+    padding: 10px 18px;
+    color: #000;
+    font-weight: 700;
+    box-shadow: 6px 6px 0px #000;
+    transition: transform 0.08s ease, box-shadow 0.08s ease;
+  }
+  .theme-brutal .cand-item.active {
+    background: #000;
+    color: #fff;
+    padding: 6px 14px;
+    border: 2px solid #000;
+  }
+  .theme-brutal.stamp-active {
+    transform: translate(4px, 4px) rotate(-0.5deg) scale(0.98);
+    box-shadow: 1px 1px 0px #000;
+  }
+
+  /* [风格 4: 赛博 CRT 终端] Retro CRT */
+  .theme-crt {
+    background: #051a0b;
+    border: 2px solid #10b981;
+    border-radius: 10px;
+    padding: 10px 18px;
+    color: #34d399;
+    font-family: "Courier New", Courier, monospace;
+    box-shadow: 0 0 20px rgba(16, 185, 129, 0.35), inset 0 0 15px rgba(16, 185, 129, 0.2);
+    position: relative;
+    text-shadow: 0 0 5px #10b981;
+  }
+  .theme-crt::before {
+    content: " ";
+    position: absolute;
+    top: 0; left: 0; bottom: 0; right: 0;
+    background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.5) 50%);
+    background-size: 100% 3px;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .theme-crt .cand-item.active {
+    background: #10b981;
+    color: #042f1a;
+    font-weight: bold;
+    text-shadow: none;
+    box-shadow: 0 0 12px #34d399;
+  }
+  .theme-crt.glitch-active {
+    animation: crtGlitch 0.18s ease-in-out;
+  }
+  @keyframes crtGlitch {
+    0% { transform: translate(0, 0); text-shadow: -2px 0 #ef4444, 2px 0 #3b82f6; }
+    30% { transform: translate(-3px, 1px); text-shadow: 3px 0 #ef4444, -3px 0 #3b82f6; }
+    70% { transform: translate(2px, -1px); text-shadow: -1px 0 #ef4444, 1px 0 #3b82f6; }
+    100% { transform: translate(0, 0); text-shadow: 0 0 5px #10b981; }
+  }
+
+  /* [风格 5: 新拟态雕刻] Neumorphism */
+  .theme-neu {
+    background: #e2e8f0;
+    border-radius: 14px;
+    padding: 12px 20px;
+    color: #334155;
+    box-shadow: 8px 8px 18px #cbd5e1, -8px -8px 18px #ffffff;
+    border: none;
+  }
+  .theme-neu .cand-item.active {
+    border-radius: 10px;
+    box-shadow: inset 3px 3px 6px #cbd5e1, inset -3px -3px 6px #ffffff;
+    color: #2563eb;
+    font-weight: 600;
+  }
+  .theme-neu.press-active {
+    box-shadow: inset 5px 5px 12px #cbd5e1, inset -5px -5px 12px #ffffff;
+    transform: scale(0.985);
+  }
+
+  /* [风格 6: 和纸水墨禅意] Wabi-Sabi / Muji */
+  .theme-ink {
+    background: #fbf9f5;
+    border: 1px solid #e7e2d9;
+    border-radius: 4px;
+    padding: 10px 20px;
+    color: #2c2925;
+    font-family: "Songti SC", "SimSun", serif;
+    box-shadow: 0 4px 18px rgba(70, 60, 50, 0.08);
+  }
+  .theme-ink .cand-item.active {
+    position: relative;
+    color: #1a1815;
+    font-weight: 600;
+  }
+  .theme-ink .cand-item.active::before {
+    content: '';
+    position: absolute;
+    inset: -3px -6px;
+    background: radial-gradient(ellipse at center, rgba(30, 26, 22, 0.16) 0%, rgba(30, 26, 22, 0.05) 55%, transparent 75%);
+    border-radius: 30% 70% 70% 30% / 30% 30% 70% 70%;
+    z-index: -1;
+    animation: inkBleed 0.4s ease-out forwards;
+  }
+  @keyframes inkBleed {
+    0% { transform: scale(0.4); opacity: 0; }
+    60% { transform: scale(1.08); opacity: 0.9; }
+    100% { transform: scale(1.0); opacity: 0.75; }
+  }
+
+  /* 参考卡片网格 */
+  .sources-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+    width: 100%;
+    max-width: 920px;
+    margin-top: 10px;
+  }
+  .source-card {
+    background: #111827;
+    border: 1px solid #1f2937;
+    border-radius: 12px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .source-card h3 { font-size: 16px; font-weight: 600; color: #f3f4f6; margin-bottom: 6px; }
+  .source-card p { font-size: 13px; color: #9ca3af; line-height: 1.5; margin-bottom: 12px; }
+  .source-link {
+    font-size: 12px;
+    color: #60a5fa;
+    text-decoration: none;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .source-link:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>MMfree 7 大专属风格化动效深度全景</h1>
+  <p class="subtitle">告别单一平庸的“弹簧”或“水波纹”。根据每一种 UI 视觉系统的物理隐喻，深度定制专属于它的高级击键动效与视差交互。点击下方 Tab 与按钮实时体验不同效果。</p>
+</header>
+
+<div class="tabs-nav" id="tabsNav">
+  <button class="tab-btn active" onclick="switchStyle('liquid')">💧 苹果液态玻璃</button>
+  <button class="tab-btn" onclick="switchStyle('linear')">⚡ Linear 极客暗黑</button>
+  <button class="tab-btn" onclick="switchStyle('brutal')">🟡 新野兽派 Pop</button>
+  <button class="tab-btn" onclick="switchStyle('crt')">🟩 赛博 CRT 终端</button>
+  <button class="tab-btn" onclick="switchStyle('neu')">🔘 新拟态立体雕刻</button>
+  <button class="tab-btn" onclick="switchStyle('ink')">🍵 和纸水墨禅意</button>
+</div>
+
+<div class="demo-stage">
+  <div class="stage-header">
+    <div>
+      <div class="stage-title" id="stageTitle">💧 苹果液态玻璃 (Apple visionOS 风格)</div>
+      <div class="stage-meta" id="stageDesc">设计隐喻：物理透镜折射、镜面反光扫掠、表面张力流体融合。敲键时产生 45° 晶莹高光斜扫，绝无生硬塑料感。</div>
+    </div>
+    <div class="stage-badge" id="stageBadge">通透高级</div>
+  </div>
+
+  <div class="canvas-box">
+    <div class="typing-trigger-tip">⌨️ 点击下方模拟按钮，或按键盘空格 / 数字键 1-5 感受不同动效反馈</div>
+
+    <div class="cand-box theme-liquid" id="candBox">
+      <div class="cand-items">
+        <div class="cand-item active" onclick="selectCand(0)"><span class="cand-num">1.</span>灵动</div>
+        <div class="cand-item" onclick="selectCand(1)"><span class="cand-num">2.</span>水润</div>
+        <div class="cand-item" onclick="selectCand(2)"><span class="cand-num">3.</span>极客</div>
+        <div class="cand-item" onclick="selectCand(3)"><span class="cand-num">4.</span>赛博</div>
+        <div class="cand-item" onclick="selectCand(4)"><span class="cand-num">5.</span>禅意</div>
+      </div>
+    </div>
+
+    <div class="action-buttons">
+      <button class="act-btn" onclick="triggerKeyPulse()">✨ 模拟单次击键动效</button>
+      <button class="act-btn" onclick="triggerPageTurn()">📑 模拟翻页多米诺视差</button>
+      <button class="act-btn" onclick="cycleCandidates()">🔄 切换选中候选词</button>
+    </div>
+  </div>
+</div>
+
+<div class="sources-grid">
+  <div class="source-card">
+    <h3>💧 苹果 visionOS 镜面高光 (Liquid Glass)</h3>
+    <p>苹果空间计算设计语言核心：利用 Specular Light Sweep（高光镜面掠过）与边缘棱镜色散折射，呈现物理光学通透感。</p>
+    <a class="source-link" href="https://developer.apple.com/design/human-interface-guidelines/materials" target="_blank">Apple HIG Materials 文档 →</a>
+  </div>
+  <div class="source-card">
+    <h3>⚡ Linear / Raycast 激光边框 (Border Beam)</h3>
+    <p>来自 Magic UI 与 Raycast 的高频硬核动效：击键时电信号激光脉冲在边框毫秒级绕行一圈，工业感与利落感拉满。</p>
+    <a class="source-link" href="https://magicui.design/docs/components/border-beam" target="_blank">Magic UI Border Beam 组件示例 →</a>
+  </div>
+  <div class="source-card">
+    <h3>🟡 新野兽派物理图章冲压 (Stamp Punch)</h3>
+    <p>Gumroad / BoldKit 核心特征：纯黑 4px 硬阴影在按键瞬间被强力“踩扁”，伴随微小的倾角撞击震颤，手感极度扎实。</p>
+    <a class="source-link" href="https://github.com/ANIBIT14/boldkit" target="_blank">BoldKit Neubrutalism GitHub →</a>
+  </div>
+  <div class="source-card">
+    <h3>🟩 赛博 CRT 瞬态色散脉冲 (RGB Glitch)</h3>
+    <p>复古阴极射线管监视器：击键时 R/B 通道产生微弱 0.1s 错位色散，伴随电子枪高压扫描线刷新与荧光粉余辉拖尾。</p>
+    <a class="source-link" href="https://github.com/mdombrov-33/vault66-crt-effect" target="_blank">Vault66 CRT Effect GitHub →</a>
+  </div>
+  <div class="source-card">
+    <h3>🔘 新拟态软胶深凹雕刻 (Deboss Inset)</h3>
+    <p>Braun 工业实体按键：平态为凸起雕刻，敲击瞬间光影翻转为内凹深度压感（Inset Shadow），带来真实的物理按压感。</p>
+    <a class="source-link" href="https://codepen.io/search/pens?q=neumorphism+button" target="_blank">CodePen Neumorphism 按键交互 →</a>
+  </div>
+  <div class="source-card">
+    <h3>🍵 和纸水墨扩散晕染 (Ink Bleeding)</h3>
+    <p>毛笔落于生宣：敲键上屏时，柔雅淡墨伴随纤维自然渗透漫开，带有禅宗空灵意境，安静深邃、呼吸自如。</p>
+    <a class="source-link" href="https://github.com/johnowhitaker/inkwash" target="_blank">Inkwash 水墨流体模拟 GitHub →</a>
+  </div>
+</div>
+
+<script>
+  let curStyle = 'liquid';
+  let curIdx = 0;
+
+  const styleConfigs = {
+    liquid: {
+      title: "💧 苹果液态玻璃 (Apple visionOS 风格)",
+      desc: "设计隐喻：物理透镜折射、45°镜面反光扫掠、高斯模糊表面张力。敲键时产生一道晶莹高光斜扫，质感通透高级。",
+      badge: "通透高级",
+      cls: "theme-liquid"
+    },
+    linear: {
+      title: "⚡ Linear 极客暗黑 (Raycast / Linear.app 风格)",
+      desc: "设计隐喻：工程精工、激光追踪、0延迟。敲键时高频微弹，激光发光束（Border Beam）毫秒级瞬时环绕边框游走。",
+      badge: "极致硬核",
+      cls: "theme-linear"
+    },
+    brutal: {
+      title: "🟡 新野兽派 Pop (Gumroad / 波普漫画风格)",
+      desc: "设计隐喻：波普粗黑描边、印章盖章、物理贴纸拍击。敲键时硬阴影被压扁回弹，带微倾角撞击震颤，打击感极强！",
+      badge: "打击感爆棚",
+      cls: "theme-brutal"
+    },
+    crt: {
+      title: "🟩 赛博 CRT 终端 (Fallout / Matrix 终端风格)",
+      desc: "设计隐喻：阴极射线管、磷光荧光粉、RGB色散。击键时产生轻微的水平 RGB 错位 Glitch 与高压电子扫描线微震。",
+      badge: "复古极客",
+      cls: "theme-crt"
+    },
+    neu: {
+      title: "🔘 新拟态立体雕刻 (Braun 实体软胶按键风格)",
+      desc: "设计隐喻：真实物理光影与触感压按。按键时由外凸雕刻光影瞬变为内凹雕刻（Deboss Inset），带来指尖深度压感。",
+      badge: "实体按触感",
+      cls: "theme-neu"
+    },
+    ink: {
+      title: "🍵 和纸水墨禅意 (MUJI / 侘寂宣纸风格)",
+      desc: "设计隐喻：毛笔落宣纸、墨水浸润、自然呼吸。击键时一团淡墨自然向外晕染渗透，淡雅宁静，极具东方美学。",
+      badge: "空灵禅意",
+      cls: "theme-ink"
+    }
+  };
+
+  function switchStyle(styleKey) {
+    curStyle = styleKey;
+    const cfg = styleConfigs[styleKey];
+    document.getElementById('stageTitle').innerText = cfg.title;
+    document.getElementById('stageDesc').innerText = cfg.desc;
+    document.getElementById('stageBadge').innerText = cfg.badge;
+
+    const candBox = document.getElementById('candBox');
+    candBox.className = 'cand-box ' + cfg.cls;
+
+    const btns = document.querySelectorAll('.tab-btn');
+    btns.forEach(b => b.classList.remove('active'));
+    if (event && event.target) event.target.classList.add('active');
+
+    candBox.style.transform = 'scale(0.92) translateY(10px)';
+    setTimeout(() => {
+      candBox.style.transform = 'scale(1) translateY(0)';
+    }, 40);
+  }
+
+  function selectCand(idx) {
+    curIdx = idx;
+    const items = document.querySelectorAll('.cand-item');
+    items.forEach((it, i) => {
+      if (i === idx) it.classList.add('active');
+      else it.classList.remove('active');
+    });
+    triggerKeyPulse();
+  }
+
+  function cycleCandidates() {
+    curIdx = (curIdx + 1) % 5;
+    selectCand(curIdx);
+  }
+
+  function triggerKeyPulse() {
+    const candBox = document.getElementById('candBox');
+    if (curStyle === 'liquid') {
+      candBox.classList.remove('sweep-active');
+      void candBox.offsetWidth;
+      candBox.classList.add('sweep-active');
+    } else if (curStyle === 'linear') {
+      candBox.classList.remove('beam-active');
+      void candBox.offsetWidth;
+      candBox.classList.add('beam-active');
+    } else if (curStyle === 'brutal') {
+      candBox.classList.add('stamp-active');
+      setTimeout(() => candBox.classList.remove('stamp-active'), 90);
+    } else if (curStyle === 'crt') {
+      candBox.classList.remove('glitch-active');
+      void candBox.offsetWidth;
+      candBox.classList.add('glitch-active');
+    } else if (curStyle === 'neu') {
+      candBox.classList.add('press-active');
+      setTimeout(() => candBox.classList.remove('press-active'), 120);
+    } else if (curStyle === 'ink') {
+      const activeItem = document.querySelector('.cand-item.active');
+      if (activeItem) {
+        activeItem.classList.remove('active');
+        void activeItem.offsetWidth;
+        activeItem.classList.add('active');
+      }
+    }
+  }
+
+  function triggerPageTurn() {
+    const candBox = document.getElementById('candBox');
+    candBox.style.transform = 'translateX(24px) scale(0.96)';
+    candBox.style.opacity = '0.5';
+    setTimeout(() => {
+      candBox.style.transform = 'translateX(-12px) scale(1.02)';
+      candBox.style.opacity = '1';
+      setTimeout(() => {
+        candBox.style.transform = 'translateX(0) scale(1)';
+      }, 140);
+    }, 100);
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key >= '1' && e.key <= '5') {
+      selectCand(parseInt(e.key) - 1);
+    } else if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      triggerKeyPulse();
+    } else if (e.code === 'PageDown' || e.code === 'PageUp') {
+      e.preventDefault();
+      triggerPageTurn();
+    }
+  });
+</script>
+</body>
+</html>
