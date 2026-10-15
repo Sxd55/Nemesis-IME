@@ -25,6 +25,15 @@ body.light-theme .menu-label { color: #4a5869; }
 .menu-row { padding: 9px 2px; }
 .t-btn { min-height: 28px; }
 .menu-action { border: 0; font-family: inherit; min-height: 30px; color: #c5cfde; }
+/* Four generative presets keep their original layout and interaction styling. */
+body.original-generative #stage { padding: 16px 32px 22px 18px; max-width: none; }
+body.original-generative .cand-box { min-width: max-content; max-width: none; }
+body.original-generative .cand-list { min-width: auto; flex-wrap: nowrap; max-width: none; }
+body.original-generative .cand-item { flex-shrink: 1; }
+body.original-generative .cand-item:hover { transform: translateY(-1px); background-color: transparent; }
+body.original-generative .cand-text { max-width: none; overflow: visible; text-overflow: clip; }
+body.original-generative .cand-idx { font-variant-numeric: normal; opacity: .8; }
+body.original-generative .cand-item.active .cand-idx { opacity: .9; }
 body.light-theme .menu-action { color: #46566a; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

@@ -3,7 +3,7 @@ const filename='cand_web.html';
 let html=fs.readFileSync(filename,'utf8');
 html=html.replace(/\n?<!-- polish:start -->[\s\S]*?<!-- polish:end -->/,'');
 html=html.replace('</head>','<!-- polish:start -->\n<style>\n'+fs.readFileSync('ui-polish.css','utf8')+'\n</style>\n<!-- polish:end -->\n</head>');
-html=html.replace(/<script>[\s\S]*?<\/script>/,'<script>\n'+fs.readFileSync('candidate-runtime.js','utf8')+'\n</script>');
+html=html.replace(/<script>[\s\S]*?<\/script>/,'<script>\n'+fs.readFileSync('original-generative-runtime.js','utf8')+'\n'+fs.readFileSync('candidate-runtime.js','utf8')+'\n</script>');
 html=html.replace('🎨 风格预设快速切换 (Showcase Presets)','候选窗外观').replace('🌓 主题模式','主题');
 html=html.replace('<div id="web-menu" class="web-menu">','<div id="web-menu" class="web-menu" aria-label="候选窗外观" aria-hidden="true">');
 html=html.replace(/<div class="menu-action" onclick="(.*?)">(.*?)<\/div>/g,(_,fn,label)=>`<button type="button" class="menu-action" onclick="${fn}">${label.replace(/[⚙📁✕]/gu,'').replace(/\.\.\./g,'').trim()}</button>`);

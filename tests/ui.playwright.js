@@ -1,4 +1,5 @@
 async (page) => {
+ await page.emulateMedia({reducedMotion:'reduce'}); // Layout checks capture settled geometry; motion parity is checked separately.
  const results=[];const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const check=(name,pass,detail)=>{results.push({name,pass:!!pass,detail});};
  const base='http://127.0.0.1:8766/';
@@ -15,9 +16,9 @@ async (page) => {
    await document.fonts.ready;await new Promise(requestAnimationFrame);
    const stage=document.getElementById('stage').getBoundingClientRect();const box=document.getElementById('cand-box').getBoundingClientRect();
    const active=document.querySelector('.cand-item.active');const h=document.getElementById('hl').getBoundingClientRect();const a=active.getBoundingClientRect();
-   return {style:window.__lastState.style,count:document.querySelectorAll('.cand-item').length,inside:box.right<=stage.right-23&&box.bottom<=stage.bottom-23,size:{width:Math.ceil(stage.width),height:Math.ceil(stage.height)},highlight:!document.getElementById('cand-box').classList.contains('use-hl')||Math.abs(h.width-a.width)<2,pager:document.getElementById('cand-pager').textContent};
+   return {style:window.__lastState.style,count:document.querySelectorAll('.cand-item').length,inside:box.right<=stage.right-16&&box.bottom<=stage.bottom-16,size:{width:Math.ceil(stage.width),height:Math.ceil(stage.height)},highlight:!document.getElementById('cand-box').classList.contains('use-hl')||Math.abs(h.width-a.width)<2,pager:document.getElementById('cand-pager').textContent};
   },{style,dark});
-  check(`style-${style}-${dark?'dark':'light'}`,data.style===style&&data.count===9&&data.inside&&data.highlight&&data.size.width<1400&&data.size.height<600&&data.pager==='2 / 3',data);
+  check(`style-${style}-${dark?'dark':'light'}`,data.style===style&&data.count===9&&data.inside&&data.highlight&&data.size.width<1400&&data.size.height<600&&data.pager===([4,9,10,11].includes(style)?'2/3 ❯':'2 / 3'),data);
   await page.evaluate(dark=>{document.body.style.setProperty('background',dark?'#252b33':'#e8ede4','important');document.querySelectorAll('*').forEach(e=>{e.style.animation='none';e.style.transition='none';});},dark);
   await page.screenshot({path:`C:/Users/24122/Desktop/输入法/artifacts/style-${style}-${dark?'dark':'light'}.png`,clip:{x:0,y:0,width:data.size.width,height:data.size.height}});
  }

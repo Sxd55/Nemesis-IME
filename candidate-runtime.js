@@ -59,6 +59,18 @@ new ResizeObserver(()=>{moveHighlight();reportSize();}).observe(stage);
 document.fonts?.ready.then(()=>{moveHighlight();reportSize();});
 window.updateState=function(input={}){
   const state=input&&typeof input==='object'?{...input}:{};
+  if ([4,9,10,11].includes(state.style ?? currentStyleId)) {
+    if (!originalGenerativeActive) candList.replaceChildren();
+    originalGenerativeActive = true;
+    candBox.hidden = false;
+    updateOriginalGenerativeState(state);
+    document.body.classList.add('original-generative');
+    renderedState = null;
+    moveHighlight();
+    reportSize(true);
+    return;
+  }
+  originalGenerativeActive = false;
   const items=Array.isArray(state.items)?state.items.slice(0,9).map(String):[];
   const cur=Math.min(Math.max(0,Math.trunc(Number(state.cur)||0)),Math.max(0,items.length-1));
   const st=stylesInfo.find(s=>s.id===state.style)||stylesInfo.find(s=>s.id===currentStyleId);
