@@ -86,5 +86,19 @@ int main(){
  }
  Expect(!VerifyNemesisInstallerStructure(badPkg,reason),"corrupted non-PE installer rejected");
  DeleteFileW(validPkg.c_str());DeleteFileW(badPkg.c_str());
+ // Verify zero-rate-limit web redirect & manifest fallback synthesis
+ {
+  Repository r{"Sxd55","Nemesis-IME"};
+  std::string tag;bool noRel=false;
+  Expect(detail::ExtractTagFromLatestRedirect(r,"https://github.com/Sxd55/Nemesis-IME/releases/tag/v2026.12.18.3",tag,noRel)&&tag=="v2026.12.18.3"&&!noRel,"web redirect absolute URL parsed");
+  Expect(detail::ExtractTagFromLatestRedirect(r,"/sxd55/nemesis-ime/releases/tag/v2026.12.19.1",tag,noRel)&&tag=="v2026.12.19.1"&&!noRel,"web redirect relative case-insensitive URL parsed");
+  Expect(!detail::ExtractTagFromLatestRedirect(r,"https://github.com/Sxd55/Nemesis-IME/releases",tag,noRel)&&noRel,"web redirect empty releases detected");
+  Expect(!detail::ExtractTagFromLatestRedirect(r,"https://evil.test/Sxd55/Nemesis-IME/releases/tag/v9.9.9",tag,noRel)&&!noRel,"web redirect untrusted host rejected");
+  const std::string mf="{\"name\":\"Nemesis-Setup.exe\",\"bytes\":21011448,\"sha256\":\"2da213038d17ba3fba28683aea267d5015041aa834f7d72627f849fafdcb2251\",\"notes\":\"- 新增一键自动更新\\n- 修复剪贴板\"}";
+  const std::string syn=detail::BuildSyntheticReleaseJson(r,"v2026.12.18.3",mf);
+  Version inst;ParseVersion("2026.12.18.2",inst);
+  Result sr=Interpret(r,inst,{200,0,syn});
+  Expect(sr.status==Status::UpdateAvailable&&sr.version=="v2026.12.18.3"&&sr.assetSize==21011448&&sr.sha256=="2da213038d17ba3fba28683aea267d5015041aa834f7d72627f849fafdcb2251"&&sr.releaseNotes.find("新增一键自动更新")!=std::string::npos,"synthetic web fallback JSON parses cleanly through Interpret");
+ }
  printf("PASS %u update service checks; zero actual network / no settings / no installer executed\n",count);return 0;
 }

@@ -43,6 +43,23 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'validate-release-installer.py 校验未通过。' }
     }
 
+    # 将更新说明同步写入 Nemesis-Setup.json，确保即使 api.github.com 触发限流也能展示完整中文更新日志
+    $resolvedNotes = ''
+    if ($NotesFile -and (Test-Path -LiteralPath $NotesFile)) {
+        $resolvedNotes = [IO.File]::ReadAllText($NotesFile, [Text.Encoding]::UTF8).Trim()
+    } elseif ($Notes) {
+        $resolvedNotes = $Notes.Trim()
+    }
+    if ($resolvedNotes) {
+        $mfObj = [IO.File]::ReadAllText($jsonPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $mfObj | Add-Member -NotePropertyName 'notes' -NotePropertyValue $resolvedNotes -Force
+        $mfText = ($mfObj | ConvertTo-Json -Depth 6) + "`n"
+        [IO.File]::WriteAllText($jsonPath, $mfText, [Text.UTF8Encoding]::new($false))
+        if (Test-Path -LiteralPath (Join-Path $root 'dist')) {
+            [IO.File]::WriteAllText((Join-Path $root 'dist\Nemesis-Setup.json'), $mfText, [Text.UTF8Encoding]::new($false))
+        }
+    }
+
     Write-Host "[3/3] 发布 GitHub Release $tag 到 $Repo..." -ForegroundColor Cyan
     $ghArgs = @('release', 'create', $tag, $exePath, $jsonPath, '--repo', $Repo, '--title', "Nemesis 输入法 $tag")
     if ($NotesFile -and (Test-Path -LiteralPath $NotesFile)) {

@@ -515,6 +515,308 @@ inline bool VerifyNemesisInstallerStructure(const std::wstring& path, std::wstri
     return true;
 }
 
+namespace detail {
+// 通过白名单 HTTPS 跳转（最多 6 次）打开最终流，供下载安装包与校验清单复用
+inline bool OpenTrustedHttpsStream(
+    HINTERNET session,
+    std::string url,
+    const std::atomic<bool>* cancelFlag,
+    HttpHandle& outConn,
+    HttpHandle& outReq,
+    uint64_t& outContentLength,
+    DWORD& outHttpStatus,
+    DWORD& outError,
+    std::wstring& outErrMsg)
+{
+    outContentLength = 0;
+    outHttpStatus = 0;
+    outError = 0;
+    for (int hop = 0; hop < 6; ++hop) {
+        if (cancelFlag && cancelFlag->load()) { outErrMsg = L"已取消下载。"; return false; }
+        ParsedUrl parsed;
+        if (!ParseHttpsUrl(url, parsed) || !IsTrustedDownloadHost(parsed.host)) {
+            outError = ERROR_ACCESS_DENIED;
+            outErrMsg = L"下载地址跳转到非 GitHub 可信域名，已拦截。";
+            return false;
+        }
+        std::wstring whost = Wide(parsed.host);
+        std::wstring wpath = Wide(parsed.path);
+        HttpHandle conn(WinHttpConnect(session, whost.c_str(), parsed.port, 0));
+        if (!conn) { outError = GetLastError(); outErrMsg = L"无法连接 GitHub 下载服务器，请检查网络或代理设置。"; return false; }
+        HttpHandle req(WinHttpOpenRequest(conn, L"GET", wpath.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+        if (!req) { outError = GetLastError(); outErrMsg = L"创建 HTTPS 下载请求失败。"; return false; }
+        DWORD noRedir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        DWORD disable = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+        WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &noRedir, sizeof(noRedir));
+        WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable));
+        if (!WinHttpSendRequest(req, L"Accept: application/octet-stream\r\n", (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+            !WinHttpReceiveResponse(req, nullptr)) {
+            outError = GetLastError();
+            outErrMsg = L"连接 GitHub 下载服务器超时，请稍后重试。";
+            return false;
+        }
+        DWORD st = 0, stSz = sizeof(st);
+        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &stSz, WINHTTP_NO_HEADER_INDEX)) {
+            outError = GetLastError();
+            outErrMsg = L"无法读取下载服务器响应状态。";
+            return false;
+        }
+        outHttpStatus = st;
+        if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
+            DWORD locLen = 0;
+            WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locLen, WINHTTP_NO_HEADER_INDEX);
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || locLen == 0 || locLen > 4096) {
+                outError = ERROR_INVALID_DATA;
+                outErrMsg = L"下载服务器返回了无效的重定向地址。";
+                return false;
+            }
+            std::wstring wloc(locLen / sizeof(wchar_t), L'\0');
+            if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, wloc.data(), &locLen, WINHTTP_NO_HEADER_INDEX)) {
+                outError = GetLastError();
+                outErrMsg = L"读取重定向地址失败。";
+                return false;
+            }
+            while (!wloc.empty() && wloc.back() == L'\0') wloc.pop_back();
+            std::string nextUrl;
+            for (wchar_t c : wloc) {
+                if (c > 127) { outError = ERROR_INVALID_DATA; outErrMsg = L"重定向地址包含非法字符。"; return false; }
+                nextUrl.push_back((char)c);
+            }
+            if (!nextUrl.empty() && nextUrl.front() == '/') {
+                nextUrl = "https://" + parsed.host + nextUrl;
+            }
+            url = nextUrl;
+            continue;
+        }
+        if (st != 200) {
+            outErrMsg = L"下载安装包失败（HTTP " + std::to_wstring(st) + L"），请稍后重试。";
+            return false;
+        }
+        wchar_t lenBuf[64]{};
+        DWORD lenSz = sizeof(lenBuf);
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenSz, WINHTTP_NO_HEADER_INDEX)) {
+            outContentLength = _wcstoui64(lenBuf, nullptr, 10);
+        }
+        outConn = std::move(conn);
+        outReq = std::move(req);
+        return true;
+    }
+    outError = ERROR_TOO_MANY_LINKS;
+    outErrMsg = L"下载跳转次数过多，已停止。";
+    return false;
+}
+
+inline bool ReadTrustedSmallText(HINTERNET session, const std::string& url, const std::atomic<bool>* cancelFlag, std::string& outBody) {
+    outBody.clear();
+    if (url.empty()) return false;
+    HttpHandle conn(nullptr), req(nullptr);
+    uint64_t len = 0;
+    DWORD httpSt = 0, err = 0;
+    std::wstring msg;
+    if (!OpenTrustedHttpsStream(session, url, cancelFlag, conn, req, len, httpSt, err, msg)) return false;
+    char buf[4096];
+    for (;;) {
+        if (cancelFlag && cancelFlag->load()) { outBody.clear(); return false; }
+        DWORD rd = 0;
+        if (!WinHttpReadData(req, buf, sizeof(buf), &rd)) { outBody.clear(); return false; }
+        if (rd == 0) break;
+        if (outBody.size() + rd > 65536) { outBody.clear(); return false; }
+        outBody.append(buf, rd);
+    }
+    if (outBody.size() >= 3 && outBody.compare(0, 3, "\xEF\xBB\xBF") == 0) outBody.erase(0, 3);
+    return !outBody.empty();
+}
+
+inline std::string FetchManifestSha256(HINTERNET session, const std::string& manifestUrl, const std::atomic<bool>* cancelFlag) {
+    std::string body;
+    if (!ReadTrustedSmallText(session, manifestUrl, cancelFlag, body)) return {};
+    Json root;
+    if (!Parser(body).Parse(root)) return {};
+    auto sha = root.Get("sha256", Json::String);
+    if (!sha || sha->text.size() != 64) return {};
+    const std::string lower = ToLowerAscii(sha->text);
+    return HexLower(lower) ? lower : std::string{};
+}
+
+inline std::string JsonEscape(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size() + 16);
+    for (unsigned char c : raw) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", (unsigned)c);
+                out += buf;
+            } else {
+                out.push_back((char)c);
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+// 从 https://github.com/{owner}/{name}/releases/latest 的 302 Location 中安全解析最新版本号标签（不受 api.github.com 限流影响）
+inline bool ExtractTagFromLatestRedirect(const Repository& repo, const std::string& rawLocation, std::string& outTag, bool& outNoReleases) {
+    outTag.clear();
+    outNoReleases = false;
+    if (rawLocation.empty() || rawLocation.size() > 1024) return false;
+    std::string loc = rawLocation;
+    if (loc.front() == '/') loc = "https://github.com" + loc;
+    if (RepositoryUrl(loc, repo, "/releases")) {
+        outNoReleases = true;
+        return false;
+    }
+    const std::string base = repo.Url();
+    const std::string tagSegment = "/releases/tag/";
+    if (loc.size() <= base.size() + tagSegment.size()) return false;
+    for (size_t i = 0; i < base.size(); ++i) {
+        char a = loc[i], b = base[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return false;
+    }
+    if (loc.compare(base.size(), tagSegment.size(), tagSegment) != 0) return false;
+    std::string tag = loc.substr(base.size() + tagSegment.size());
+    if (tag.empty() || tag.size() > 128) return false;
+    for (unsigned char c : tag) {
+        if (c <= 0x20 || c >= 0x7F || c == '/' || c == '\\' || c == '?' || c == '#' || c == '"') return false;
+    }
+    Version ver;
+    if (!ParseVersion(tag, ver)) return false;
+    outTag = tag;
+    return true;
+}
+
+// 依据已验证的 tag 与伴随 manifest JSON 拼装与 GitHub Releases API 同构的 JSON 供 Interpret 统一校验
+inline std::string BuildSyntheticReleaseJson(const Repository& repo, const std::string& tag, const std::string& manifestJsonBody) {
+    std::string exeName = "Nemesis-Setup.exe";
+    std::string sha256;
+    std::string sizeDigits;
+    std::string notes = "已从 GitHub Releases 检测到新版本，点击「立即更新」即可一键下载并升级安装。";
+    bool hasManifest = false;
+
+    if (!manifestJsonBody.empty()) {
+        std::string trimmed = manifestJsonBody;
+        if (trimmed.size() >= 3 && trimmed.compare(0, 3, "\xEF\xBB\xBF") == 0) trimmed.erase(0, 3);
+        Json root;
+        if (Parser(trimmed).Parse(root)) {
+            hasManifest = true;
+            if (auto n = root.Get("name", Json::String)) {
+                if (n->text == "Nemesis-Setup.exe" || n->text == "Mnemosyne-Setup.exe" || n->text == "MMfreeIME-Setup.exe") {
+                    exeName = n->text;
+                }
+            }
+            if (auto s = root.Get("sha256", Json::String); s && s->text.size() == 64) {
+                std::string lower = ToLowerAscii(s->text);
+                if (HexLower(lower)) sha256 = lower;
+            }
+            if (auto b = root.Get("bytes", Json::Number); b && Digits(b->text)) {
+                sizeDigits = b->text;
+            }
+            if (auto nt = root.Get("notes", Json::String); nt && !nt->text.empty()) {
+                notes = nt->text;
+            } else if (auto bd = root.Get("body", Json::String); bd && !bd->text.empty()) {
+                notes = bd->text;
+            }
+        }
+    }
+
+    const std::string pageUrl = repo.Url() + "/releases/tag/" + tag;
+    const std::string exeUrl = repo.Url() + "/releases/download/" + tag + "/" + exeName;
+    const std::string jsonUrl = repo.Url() + "/releases/download/" + tag + "/Nemesis-Setup.json";
+
+    std::string out = "{";
+    out += "\"tag_name\":\"" + JsonEscape(tag) + "\",";
+    out += "\"name\":\"Nemesis " + JsonEscape(tag) + "\",";
+    out += "\"draft\":false,";
+    out += "\"prerelease\":false,";
+    out += "\"html_url\":\"" + JsonEscape(pageUrl) + "\",";
+    out += "\"body\":\"" + JsonEscape(notes) + "\",";
+    out += "\"assets\":[{";
+    out += "\"name\":\"" + JsonEscape(exeName) + "\",";
+    out += "\"browser_download_url\":\"" + JsonEscape(exeUrl) + "\"";
+    if (!sizeDigits.empty()) out += ",\"size\":" + sizeDigits;
+    if (!sha256.empty()) out += ",\"digest\":\"sha256:" + sha256 + "\"";
+    out += "}";
+    if (hasManifest) {
+        out += ",{\"name\":\"Nemesis-Setup.json\",\"browser_download_url\":\"" + JsonEscape(jsonUrl) + "\"}";
+    }
+    out += "]}";
+    return out;
+}
+
+// 零限流回退通道：当 api.github.com 触发共享 IP 匿名限流（403/429）时，
+// 改走 https://github.com/{owner}/{name}/releases/latest 的 302 跳转 + Nemesis-Setup.json 伴随清单。
+inline Response FetchGitHubWebFallback(HINTERNET session, const Repository& repo) {
+    Response out;
+    HttpHandle conn(WinHttpConnect(session, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!conn) { out.error = GetLastError(); return out; }
+    const auto path = Wide("/" + repo.owner + "/" + repo.name + "/releases/latest");
+    HttpHandle req(WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+    if (!req) { out.error = GetLastError(); return out; }
+    DWORD noRedir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    DWORD disable = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+    if (!WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &noRedir, sizeof(noRedir)) ||
+        !WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) {
+        out.error = GetLastError();
+        return out;
+    }
+    if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req, nullptr)) {
+        out.error = GetLastError();
+        return out;
+    }
+    DWORD st = 0, stSz = sizeof(st);
+    if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &stSz, WINHTTP_NO_HEADER_INDEX)) {
+        out.error = GetLastError();
+        return out;
+    }
+    if (st == 404) { out.httpStatus = 404; return out; }
+    if (st != 301 && st != 302 && st != 303 && st != 307 && st != 308) {
+        out.httpStatus = st;
+        return out;
+    }
+    DWORD locLen = 0;
+    WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locLen, WINHTTP_NO_HEADER_INDEX);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || locLen == 0 || locLen > 4096) {
+        out.error = ERROR_INVALID_DATA;
+        return out;
+    }
+    std::wstring wloc(locLen / sizeof(wchar_t), L'\0');
+    if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, wloc.data(), &locLen, WINHTTP_NO_HEADER_INDEX)) {
+        out.error = GetLastError();
+        return out;
+    }
+    while (!wloc.empty() && wloc.back() == L'\0') wloc.pop_back();
+    std::string loc;
+    for (wchar_t c : wloc) {
+        if (c > 127) { out.error = ERROR_INVALID_DATA; return out; }
+        loc.push_back((char)c);
+    }
+    std::string tag;
+    bool noReleases = false;
+    if (!ExtractTagFromLatestRedirect(repo, loc, tag, noReleases)) {
+        if (noReleases) { out.httpStatus = 404; return out; }
+        out.error = ERROR_INVALID_DATA;
+        return out;
+    }
+    std::string manifestBody;
+    ReadTrustedSmallText(session, repo.Url() + "/releases/download/" + tag + "/Nemesis-Setup.json", nullptr, manifestBody);
+    out.httpStatus = 200;
+    out.body = BuildSyntheticReleaseJson(repo, tag, manifestBody);
+    return out;
+}
+} // namespace detail
+
 inline Response FetchGitHub(const Repository& repo) {
     const ULONGLONG deadline = GetTickCount64() + 20000;
     Response out;
@@ -537,11 +839,20 @@ inline Response FetchGitHub(const Repository& repo) {
     if (!WinHttpSendRequest(request, L"Accept: application/vnd.github+json\r\n", (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request, nullptr)) {
         out.error = GetLastError();
+        // API 节点不可达时尝试直连 github.com 网页重定向通道
+        Response fb = detail::FetchGitHubWebFallback(session, repo);
+        if (fb.error == 0 && (fb.httpStatus == 200 || fb.httpStatus == 404)) return fb;
         return out;
     }
     DWORD size = sizeof(out.httpStatus);
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &out.httpStatus, &size, WINHTTP_NO_HEADER_INDEX)) {
         out.error = GetLastError();
+        return out;
+    }
+    if (out.httpStatus == 403 || out.httpStatus == 429) {
+        // 共享代理/VPN 常见 api.github.com 匿名限流，自动回退至零限流的 releases/latest 跳转 + manifest 通道
+        Response fb = detail::FetchGitHubWebFallback(session, repo);
+        if (fb.error == 0 && (fb.httpStatus == 200 || fb.httpStatus == 404)) return fb;
         return out;
     }
     if (out.httpStatus != 200) return out;
@@ -660,123 +971,6 @@ inline Result Check(const Options& options, const std::string& installedVersion,
         return failure;
     }
 }
-
-namespace detail {
-// 通过白名单 HTTPS 跳转（最多 6 次）打开最终流，供下载安装包与校验清单复用
-inline bool OpenTrustedHttpsStream(
-    HINTERNET session,
-    std::string url,
-    const std::atomic<bool>* cancelFlag,
-    HttpHandle& outConn,
-    HttpHandle& outReq,
-    uint64_t& outContentLength,
-    DWORD& outHttpStatus,
-    DWORD& outError,
-    std::wstring& outErrMsg)
-{
-    outContentLength = 0;
-    outHttpStatus = 0;
-    outError = 0;
-    for (int hop = 0; hop < 6; ++hop) {
-        if (cancelFlag && cancelFlag->load()) { outErrMsg = L"已取消下载。"; return false; }
-        ParsedUrl parsed;
-        if (!ParseHttpsUrl(url, parsed) || !IsTrustedDownloadHost(parsed.host)) {
-            outError = ERROR_ACCESS_DENIED;
-            outErrMsg = L"下载地址跳转到非 GitHub 可信域名，已拦截。";
-            return false;
-        }
-        std::wstring whost = Wide(parsed.host);
-        std::wstring wpath = Wide(parsed.path);
-        HttpHandle conn(WinHttpConnect(session, whost.c_str(), parsed.port, 0));
-        if (!conn) { outError = GetLastError(); outErrMsg = L"无法连接 GitHub 下载服务器，请检查网络或代理设置。"; return false; }
-        HttpHandle req(WinHttpOpenRequest(conn, L"GET", wpath.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
-        if (!req) { outError = GetLastError(); outErrMsg = L"创建 HTTPS 下载请求失败。"; return false; }
-        DWORD noRedir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        DWORD disable = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
-        WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &noRedir, sizeof(noRedir));
-        WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable));
-        if (!WinHttpSendRequest(req, L"Accept: application/octet-stream\r\n", (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-            !WinHttpReceiveResponse(req, nullptr)) {
-            outError = GetLastError();
-            outErrMsg = L"连接 GitHub 下载服务器超时，请稍后重试。";
-            return false;
-        }
-        DWORD st = 0, stSz = sizeof(st);
-        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &stSz, WINHTTP_NO_HEADER_INDEX)) {
-            outError = GetLastError();
-            outErrMsg = L"无法读取下载服务器响应状态。";
-            return false;
-        }
-        outHttpStatus = st;
-        if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
-            DWORD locLen = 0;
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locLen, WINHTTP_NO_HEADER_INDEX);
-            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || locLen == 0 || locLen > 4096) {
-                outError = ERROR_INVALID_DATA;
-                outErrMsg = L"下载服务器返回了无效的重定向地址。";
-                return false;
-            }
-            std::wstring wloc(locLen / sizeof(wchar_t), L'\0');
-            if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, wloc.data(), &locLen, WINHTTP_NO_HEADER_INDEX)) {
-                outError = GetLastError();
-                outErrMsg = L"读取重定向地址失败。";
-                return false;
-            }
-            while (!wloc.empty() && wloc.back() == L'\0') wloc.pop_back();
-            std::string nextUrl;
-            for (wchar_t c : wloc) {
-                if (c > 127) { outError = ERROR_INVALID_DATA; outErrMsg = L"重定向地址包含非法字符。"; return false; }
-                nextUrl.push_back((char)c);
-            }
-            if (!nextUrl.empty() && nextUrl.front() == '/') {
-                nextUrl = "https://" + parsed.host + nextUrl;
-            }
-            url = nextUrl;
-            continue;
-        }
-        if (st != 200) {
-            outErrMsg = L"下载安装包失败（HTTP " + std::to_wstring(st) + L"），请稍后重试。";
-            return false;
-        }
-        wchar_t lenBuf[64]{};
-        DWORD lenSz = sizeof(lenBuf);
-        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenSz, WINHTTP_NO_HEADER_INDEX)) {
-            outContentLength = _wcstoui64(lenBuf, nullptr, 10);
-        }
-        outConn = std::move(conn);
-        outReq = std::move(req);
-        return true;
-    }
-    outError = ERROR_TOO_MANY_LINKS;
-    outErrMsg = L"下载跳转次数过多，已停止。";
-    return false;
-}
-
-inline std::string FetchManifestSha256(HINTERNET session, const std::string& manifestUrl, const std::atomic<bool>* cancelFlag) {
-    if (manifestUrl.empty()) return {};
-    HttpHandle conn(nullptr), req(nullptr);
-    uint64_t len = 0;
-    DWORD httpSt = 0, err = 0;
-    std::wstring msg;
-    if (!OpenTrustedHttpsStream(session, manifestUrl, cancelFlag, conn, req, len, httpSt, err, msg)) return {};
-    std::string body;
-    char buf[4096];
-    for (;;) {
-        if (cancelFlag && cancelFlag->load()) return {};
-        DWORD rd = 0;
-        if (!WinHttpReadData(req, buf, sizeof(buf), &rd) || rd == 0) break;
-        if (body.size() + rd > 65536) return {};
-        body.append(buf, rd);
-    }
-    if (body.size() >= 3 && body.compare(0, 3, "\xEF\xBB\xBF") == 0) body.erase(0, 3);
-    Json root;
-    if (!Parser(body).Parse(root)) return {};
-    auto sha = root.Get("sha256", Json::String);
-    if (!sha || sha->text.size() != 64) return {};
-    const std::string lower = ToLowerAscii(sha->text);
-    return HexLower(lower) ? lower : std::string{};
-}
-} // namespace detail
 
 // 流式下载 GitHub Release 安装包并执行双重校验（SHA256 + Windows PE/MMFREE03 封包结构）
 inline DownloadOutcome DownloadGitHubReleaseAsset(
