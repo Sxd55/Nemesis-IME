@@ -1,0 +1,18 @@
+{
+  "reviewRound": "micro-field-20261218-r2",
+  "recordedAt": "2026-12-18T04:12:14Z",
+  "source": "live DOM from http://127.0.0.1:18765/round-2.html",
+  "finalApprovedForProduction": [
+    { "styleId": 30, "proposalId": "mf01-needles", "look": "mf-needles", "name": "磁针场", "round": 1 },
+    { "styleId": 31, "proposalId": "mf02-bayer-r2", "look": "mf-bayer", "name": "有序抖动场", "round": 2 },
+    { "styleId": 32, "proposalId": "mf04-caustic", "look": "mf-caustic", "name": "水下焦散", "round": 1 },
+    { "styleId": 33, "proposalId": "mf05-topo-r2", "look": "mf-topo", "name": "测绘等高线", "round": 2 },
+    { "styleId": 34, "proposalId": "mf06-halftone-r2", "look": "mf-halftone", "name": "半调印刷", "round": 2 }
+  ],
+  "dropped": ["mf03-grid"],
+  "round2Items": [
+    { "id": "mf02-bayer-r2", "decision": "keep", "note": "" },
+    { "id": "mf05-topo-r2", "decision": "keep", "note": "" },
+    { "id": "mf06-halftone-r2", "decision": "keep", "note": "" }
+  ]
+}

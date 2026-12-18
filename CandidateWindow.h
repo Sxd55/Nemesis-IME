@@ -47,6 +47,15 @@ enum class UIStyle {
     BorderBeam = 14,
     Linear = 15,
     Spotlight = 16,
+    MicroSlats = 26,
+    LiquidOptics = 27,
+    EInk = 28,         // 28 → 电子墨水屏（WebUI）
+    Swiss = 29,        // 29 → 瑞士网格（WebUI）
+    MfNeedles = 30,    // 30 → 磁针场（WebUI 响应式微场）
+    MfBayer = 31,      // 31 → 有序抖动场（WebUI 响应式微场）
+    MfCaustic = 32,    // 32 → 水下焦散（WebUI 响应式微场）
+    MfTopo = 33,       // 33 → 测绘等高线（WebUI 响应式微场）
+    MfHalftone = 34,   // 34 → 半调印刷（WebUI 响应式微场）
     Aura = 17
 };
 
@@ -83,7 +92,7 @@ inline CandLayoutDir GetCandLayoutDir() { return g_layoutDir; }
 // 候选词基准字号：紧凑精致 14px (对齐微软拼音与展厅标准，绝不臃肿)
 __declspec(selectany) int g_fontSize = 14;
 inline void SetFontSize(int sz) {
-    if (sz >= 12 && sz <= 24) g_fontSize = sz;
+    if (sz >= 12 && sz <= 36) g_fontSize = sz;
 }
 inline int GetFontSize() { return g_fontSize; }
 
@@ -105,6 +114,11 @@ struct CandSpec {
     bool staleNotice = false;          // 版本自检：本进程跑的是旧映像 → 页脚显示一次性"请重启本程序"
     std::wstring mode;                 // 模式指示（中/英），为空则不显示
     bool noIndex = false;              // true: 不画 "1." 数字前缀（联想候选：数字键不接管）
+    bool clipboard = false;            // true: 剪贴板历史面板（竖排 + 剪贴板角标）
+    bool clipboardEmpty = false;       // true: 剪贴板暂无记录占位（降低不透明度，不可上屏）
+    bool undoAvailable = false;         // Explicitly retract memory only, never the committed text.
+    unsigned long undoToken = 0;        // Owner-local receipt, checked again by the TSF service.
+    std::string undoResult;             // Static result code; no learned text enters status messages.
     std::vector<bool> partial;         // 与 items 平行：true=前缀候选（只上屏前半段，剩余继续打）
 };
 
@@ -155,6 +169,10 @@ public:
     // 在插入符矩形附近显示当前页候选（位置由 CandLayoutFor 夹取，绝不出屏）
     void Show(HWND owner, const RECT& caret, const CandSpec& spec);
     void Hide();
+    // Hidden IPC endpoint also schedules bounded memory persistence outside key callbacks.
+    void ScheduleIdleFlush(unsigned delayMs = 1500);
+    std::function<void()> onIdleFlush;
+    std::function<void()> onMemoryReload;
     bool IsVisible() const {
         HWND hWeb = FindWindowW(L"MMfreeWebUICandClass", nullptr);
         if (hWeb != nullptr && IsWindowVisible(hWeb)) return true;
@@ -163,6 +181,8 @@ public:
 
     // 鼠标点选（对齐微软拼音：点击候选即上屏）。参数＝页内下标；调用方负责上屏语义。
     std::function<void(int)> onPick;
+    std::function<void(int)> onPage;
+    std::function<void(unsigned long)> onUndoLearning;
 
     // 菜单即将打开：通知上层服务抓取并保护当前活动的 TSF 文档管理器与焦点上下文
     std::function<void()> onBeforeMenu;
@@ -186,8 +206,15 @@ private:
     void _StartAnimIfNeeded();
     void _ApplyCornerPreference();
     void _ShowContextMenu(int x, int y);
+    bool _SendWebUIShow(HWND hWebUI, const RECT& caret);
 
     HWND _hwnd;
+    unsigned long _session = 0;
+    bool _shown = false;
+    bool _idleFlushScheduled = false;
+    bool _pendingWebShow = false;
+    RECT _pendingCaret = { 0, 0, 0, 0 };
+    int _pendingWebRetries = 0;
     CandSpec _spec;
     CandLayout _layout;
 

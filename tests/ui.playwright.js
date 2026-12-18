@@ -20,7 +20,7 @@ async (page) => {
   },{style,dark});
   check(`style-${style}-${dark?'dark':'light'}`,data.style===style&&data.count===9&&data.inside&&data.highlight&&data.size.width<1400&&data.size.height<600&&data.pager===([4,9,10,11].includes(style)?'2/3 ❯':'2 / 3'),data);
   await page.evaluate(dark=>{document.body.style.setProperty('background',dark?'#252b33':'#e8ede4','important');document.querySelectorAll('*').forEach(e=>{e.style.animation='none';e.style.transition='none';});},dark);
-  await page.screenshot({path:`C:/Users/24122/Desktop/输入法/artifacts/style-${style}-${dark?'dark':'light'}.png`,clip:{x:0,y:0,width:data.size.width,height:data.size.height}});
+  await page.screenshot({path:`artifacts/style-${style}-${dark?'dark':'light'}.png`,clip:{x:0,y:0,width:data.size.width,height:data.size.height}});
  }
  await page.evaluate(()=>window.updateState({items:['你好','您好'],cur:1,style:12,dark:false}));
  await page.getByRole('button',{name:'2 您好',exact:true}).click();
@@ -31,7 +31,7 @@ async (page) => {
  check('style-switch-message',await page.evaluate(()=>window.__lastState.style===13&&window.testMessages.some(m=>m.action==='saveStyle'&&m.style===13)));
  await page.locator('#cand-box').click({button:'right'});await page.getByRole('button',{name:'浅色',exact:true}).click();
  check('theme-switch',await page.evaluate(()=>document.body.classList.contains('light-theme')&&window.testMessages.some(m=>m.action==='saveTheme'&&m.theme===1)));
- await page.screenshot({path:'C:/Users/24122/Desktop/输入法/artifacts/candidate-menu.png',clip:{x:0,y:0,width:440,height:490}});
+ await page.screenshot({path:'artifacts/candidate-menu.png',clip:{x:0,y:0,width:440,height:490}});
  await page.keyboard.press('Escape');check('escape-closes-menu',!(await page.locator('#web-menu').isVisible()));
  await page.evaluate(()=>window.updateState({items:[],style:12}));check('empty-hides-candidate',!(await page.locator('#cand-box').isVisible()));
  check('legal-resize-message',await page.evaluate(()=>window.testMessages.filter(m=>m.action==='resize').every(m=>m.width>=120&&m.height>=40&&m.width<1400&&m.height<600)));
@@ -56,12 +56,12 @@ async (page) => {
  check('keyboard-selection',await page.locator('#selection-feedback').textContent().then(t=>t.includes('您好')));
  await page.getByRole('textbox',{name:'示例拼音'}).fill('unknown');check('unknown-input-empty-state',await page.frameLocator('#live-preview').locator('.cand-item').count()===0);
  await page.getByRole('button',{name:'长词测试',exact:true}).click();check('long-candidate',await page.frameLocator('#live-preview').locator('.cand-item').first().textContent().then(t=>t.includes('让每一次输入')));
- await page.getByRole('button',{name:'恢复预览默认值'}).click();await page.screenshot({path:'C:/Users/24122/Desktop/输入法/artifacts/workbench-desktop.png',fullPage:true});
+ await page.getByRole('button',{name:'恢复预览默认值'}).click();await page.screenshot({path:'artifacts/workbench-desktop.png',fullPage:true});
  for(const width of [390,768,1024,1440]){
   await page.setViewportSize({width,height:900});
   const layout=await page.evaluate(()=>{const p=document.querySelector('.preview-layout').getBoundingClientRect();const s=document.querySelector('.scene').getBoundingClientRect();const i=document.querySelector('.inspector').getBoundingClientRect();return {width:innerWidth,scroll:document.documentElement.scrollWidth,sceneFits:s.right<=p.right+1,inspectorFits:i.right<=p.right+1};});
   check(`responsive-${width}`,layout.scroll<=width&&layout.sceneFits&&layout.inspectorFits,layout);
-  if(width===390)await page.screenshot({path:'C:/Users/24122/Desktop/输入法/artifacts/workbench-mobile.png',fullPage:true});
+  if(width===390)await page.screenshot({path:'artifacts/workbench-mobile.png',fullPage:true});
  }
  await page.setViewportSize({width:1440,height:1100});
  check('javascript-errors',errors.length===0,errors);

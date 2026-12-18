@@ -176,12 +176,13 @@ static inline std::wstring U8W(const std::string& s) {
 }
 
 static const wchar_t* kWndClass = L"MMfreeCandidateWindow";
+static LONG s_candidateInstances=0;
 static const int kPaddingX = 8;       // 横向内边距 (对齐微软拼音与展厅紧凑标准，绝不笨重)
 static const int kPaddingY = 4;       // 纵向内边距 (紧凑 4px)
 static const int kItemGap = 6;        // 候选项间距 (精致 6px)
 static const int kArrowPillW = 22;    // 翻页微胶囊药丸宽度
 static const int kArrowPillH = 15;    // 翻页微胶囊药丸高度
-static inline int GetFontH() { return (g_fontSize >= 12 && g_fontSize <= 24) ? g_fontSize : 14; }
+static inline int GetFontH() { return (g_fontSize >= 12 && g_fontSize <= 36) ? g_fontSize : 14; }
 static inline int GetCompFontH() { return GetFontH() > 2 ? GetFontH() - 2 : 12; }
 static inline int GetHintFontH() { return GetFontH() > 3 ? GetFontH() - 3 : 11; }
 static const int kRowGap = 3;         // 行间距
@@ -907,6 +908,30 @@ CandLayout CandLayoutFor(HDC hdc, const CandSpec& spec, const RECT& caret, const
     return L;
 }
 
+static UINT s_uMsgReload = RegisterWindowMessageW(L"MMFREE_CONFIG_RELOAD");
+static UINT s_uMsgWebPick = RegisterWindowMessageW(L"MMFREE_WEBUI_PICK_EVENT");
+static UINT s_uMsgWebPage = RegisterWindowMessageW(L"MMFREE_WEBUI_PAGE_EVENT");
+static UINT s_uMsgMemoryReload = RegisterWindowMessageW(L"MMFREE_MEMORY_RELOAD");
+static UINT s_uMsgUndoLearning = RegisterWindowMessageW(L"MMFREE_MEMORY_UNDO");
+
+static constexpr UINT_PTR kTimerWebUIRetry = 0x4D47;
+
+static std::wstring ModuleDirOfCandidateWindow()
+{
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&ModuleDirOfCandidateWindow), &module) && module) {
+        wchar_t path[MAX_PATH] = { 0 };
+        DWORD n = GetModuleFileNameW(module, path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            std::wstring s(path, n);
+            size_t slash = s.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) return s.substr(0, slash);
+        }
+    }
+    return {};
+}
+
 CandidateWindow::CandidateWindow() : _hwnd(nullptr),
     _beamProgress(-1.0f), _spotlightFocus(0.0f)
 {
@@ -915,16 +940,47 @@ CandidateWindow::CandidateWindow() : _hwnd(nullptr),
     wc.cbSize = sizeof(wc);
     wc.style = 0;          // 现代 Win11 DWM 硬件圆角原生无损漫反射阴影，彻底消灭黑狗牙
     wc.lpfnWndProc = &CandidateWindow::_WndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
+    HMODULE module=nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                      reinterpret_cast<LPCWSTR>(&CandidateWindow::_WndProc),&module);
+    wc.hInstance = module;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)GetStockObject(NULL_BRUSH);
     wc.lpszClassName = kWndClass;
     RegisterClassExW(&wc);
+    // The visible UI lives in WebView2; this endpoint must exist to receive its replies.
+    _hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                           kWndClass, L"", WS_POPUP, 0, 0, 1, 1,
+                           nullptr, nullptr, module, this);
+    if (_hwnd) {
+        // 放行跨完整性回调（高权限管理员宿主可接收中等权限 WebUI/设置中心的选词、翻页与重载通知）
+        ChangeWindowMessageFilterEx(_hwnd, s_uMsgReload, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(_hwnd, s_uMsgWebPick, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(_hwnd, s_uMsgWebPage, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(_hwnd, s_uMsgMemoryReload, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(_hwnd, s_uMsgUndoLearning, MSGFLT_ALLOW, nullptr);
+    }
+    InterlockedIncrement(&s_candidateInstances);
 }
 
 CandidateWindow::~CandidateWindow()
 {
+    onIdleFlush = nullptr;
     Hide();
+    if(_hwnd && IsWindow(_hwnd)){
+        KillTimer(_hwnd,IDT_ANIM);
+        KillTimer(_hwnd,0x4D46);
+        KillTimer(_hwnd,kTimerWebUIRetry);
+        SetWindowLongPtrW(_hwnd,GWLP_USERDATA,0);
+        DestroyWindow(_hwnd);
+    }
+    _hwnd=nullptr;
+    if(InterlockedDecrement(&s_candidateInstances)==0){
+        HMODULE module=nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&CandidateWindow::_WndProc),&module);
+        UnregisterClassW(kWndClass,module);
+    }
 }
 
 void CandidateWindow::_ApplyCornerPreference()
@@ -997,9 +1053,6 @@ static void SaveStyleToConfig(int newStyle) {
     }
 }
 
-static UINT s_uMsgReload = RegisterWindowMessageW(L"MMFREE_CONFIG_RELOAD");
-static UINT s_uMsgWebPick = RegisterWindowMessageW(L"MMFREE_WEBUI_PICK_EVENT");
-
 void ReloadConfigFromIni() {
     wchar_t localApp[MAX_PATH] = { 0 };
     std::wstring iniPath = L"tip_config.ini";
@@ -1029,8 +1082,7 @@ void ReloadConfigFromIni() {
             g_animEnabled = (v == "1" || v == "true" || v == "on");
         } else if (k == "style") {
             int val = std::atoi(v.c_str());
-            if (val == 12) val = 11;   // 旧 13 项表残留值自愈：12=生成式经典 -> 新编号 11
-            if (val >= 0 && val <= 13) g_uiStyle = (UIStyle)val;
+            if (val >= 0 && val <= 34) g_uiStyle = (UIStyle)val;
         } else if (k == "theme") {
             int val = std::atoi(v.c_str());
             if (val >= 0 && val <= 2) g_themeMode = (ThemeMode)val;
@@ -1131,14 +1183,18 @@ void CandidateWindow::_ShowContextMenu(int x, int y)
     }
 
     if (cmd == 100) {
-        wchar_t localApp[MAX_PATH] = { 0 };
-        std::wstring dir = L".";
-        if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp) == S_OK) {
-            dir = std::wstring(localApp) + L"\\MMfreeIME";
-        }
-        std::wstring exe = dir + L"\\MMfreeSetup.exe";
-        if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            exe = dir + L"\\tip_settings.exe";
+        std::wstring modDir = ModuleDirOfCandidateWindow();
+        std::wstring exe = modDir.empty() ? L"" : (modDir + L"\\MMfreeSetup.exe");
+        if (exe.empty() || GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            wchar_t localApp[MAX_PATH] = { 0 };
+            std::wstring dir = L".";
+            if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp) == S_OK) {
+                dir = std::wstring(localApp) + L"\\MMfreeIME";
+            }
+            exe = dir + L"\\MMfreeSetup.exe";
+            if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                exe = dir + L"\\tip_settings.exe";
+            }
         }
         ShellExecuteW(nullptr, L"open", exe.c_str(), L"/settings", nullptr, SW_SHOWNORMAL);
         Hide();
@@ -1241,6 +1297,33 @@ LRESULT CALLBACK CandidateWindow::_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         return 0;
     }
     case WM_TIMER:
+        if (wp == 0x4D46) {
+            KillTimer(hwnd, 0x4D46);
+            if (self) self->_idleFlushScheduled = false;
+            if (self && self->onIdleFlush) self->onIdleFlush();
+            return 0;
+        }
+        if (wp == kTimerWebUIRetry) {
+            if (!self || !self->_pendingWebShow || !self->_shown || self->_spec.items.empty()) {
+                KillTimer(hwnd, kTimerWebUIRetry);
+                if (self) { self->_pendingWebShow = false; self->_pendingWebRetries = 0; }
+                return 0;
+            }
+            HWND hWeb = FindWindowW(L"MMfreeWebUICandClass", nullptr);
+            if (hWeb != nullptr) {
+                KillTimer(hwnd, kTimerWebUIRetry);
+                self->_pendingWebShow = false;
+                self->_pendingWebRetries = 0;
+                self->_SendWebUIShow(hWeb, self->_pendingCaret);
+                return 0;
+            }
+            if (--self->_pendingWebRetries <= 0) {
+                KillTimer(hwnd, kTimerWebUIRetry);
+                self->_pendingWebShow = false;
+                self->_pendingWebRetries = 0;
+            }
+            return 0;
+        }
         if (self) self->_OnTimer(wp);
         return 0;
     case WM_LBUTTONDOWN:
@@ -1260,6 +1343,13 @@ LRESULT CALLBACK CandidateWindow::_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     case WM_CONTEXTMENU:
         return 0; // 屏蔽后续系统冗余 WM_CONTEXTMENU，防止重复弹窗
     default:
+        if (msg == s_uMsgMemoryReload) {
+            // No disk access and no saving from the broadcast handler. The owner
+            // will reload generations before allowing any idle persistence.
+            if (self && self->onMemoryReload) self->onMemoryReload();
+            if (self) self->ScheduleIdleFlush();
+            return 0;
+        }
         if (msg == s_uMsgReload) {
             ReloadConfigFromIni();
             if (self && self->IsVisible()) {
@@ -1268,8 +1358,21 @@ LRESULT CALLBACK CandidateWindow::_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             }
             return 0;
         }
+        if (msg == s_uMsgWebPage) {
+            const int delta=(int)(INT_PTR)wp;
+            if(self && self->_shown && (unsigned long)lp == self->_session && self->onPage && (delta==-1 || delta==1))self->onPage(delta);
+            return 0;
+        }
+        if (msg == s_uMsgUndoLearning) {
+            if (self && self->_shown && (unsigned long)lp == self->_session &&
+                self->_spec.undoAvailable && self->_spec.undoToken != 0 &&
+                (unsigned long)wp == self->_spec.undoToken && self->onUndoLearning) {
+                self->onUndoLearning((unsigned long)wp);
+            }
+            return 0;
+        }
         if (msg == s_uMsgWebPick) {
-            if (self && self->onPick) {
+            if (self && self->_shown && (unsigned long)lp == self->_session && self->onPick) {
                 self->onPick((int)wp);
             }
             return 0;
@@ -2176,7 +2279,6 @@ void CandidateWindow::_Pick(int x, int y)
     int idx = CandHitTest(hdc, _spec, _layout, x, y);
     ReleaseDC(_hwnd, hdc);
     if (idx >= 0) {
-        Hide();
         if (onPick) onPick(idx);
     }
 }
@@ -2199,8 +2301,72 @@ static std::wstring EscapeJson(const std::string& s) {
     return EscapeJson(ws);
 }
 
+static std::wstring WebUIMutexName() {
+    wchar_t deskName[64] = { 0 };
+    HDESK hCurDesk = GetThreadDesktop(GetCurrentThreadId());
+    if (hCurDesk) {
+        GetUserObjectInformationW(hCurDesk, UOI_NAME, deskName, sizeof(deskName), nullptr);
+    }
+    return L"MMfreeWebUI_Mutex_" + std::wstring(deskName);
+}
+
+static bool WebUIStartingOrAlive() {
+    HANDLE existing = OpenMutexW(SYNCHRONIZE, FALSE, WebUIMutexName().c_str());
+    if (!existing) return false;
+    CloseHandle(existing);
+    return true;
+}
+
+bool CandidateWindow::_SendWebUIShow(HWND hWebUI, const RECT& caret)
+{
+    if (hWebUI == nullptr || _spec.items.empty()) return false;
+    bool isDark = IsDarkModeActive();
+    std::wstring jsonState = L"{";
+    jsonState += L"\"session\":" + std::to_wstring(_session) + L",";
+    jsonState += L"\"undoAvailable\":" + std::wstring(_spec.undoAvailable ? L"true" : L"false") + L",";
+    jsonState += L"\"undoToken\":" + std::to_wstring(_spec.undoToken) + L",";
+    jsonState += L"\"undoResult\":\"" + EscapeJson(_spec.undoResult) + L"\",";
+    jsonState += L"\"comp\":\"" + EscapeJson(_spec.compose) + L"\",";
+    jsonState += L"\"items\":[";
+    for (size_t i = 0; i < _spec.items.size() && (int)i < kCandPerPage; ++i) {
+        if (i > 0) jsonState += L",";
+        jsonState += L"\"" + EscapeJson(_spec.items[i]) + L"\"";
+    }
+    jsonState += L"],";
+    jsonState += L"\"cur\":" + std::to_wstring(_spec.cur) + L",";
+    jsonState += L"\"page\":" + std::to_wstring(_spec.page - 1) + L",";
+    jsonState += L"\"pages\":" + std::to_wstring(_spec.pages) + L",";
+    jsonState += L"\"style\":" + std::to_wstring((int)g_uiStyle) + L",";
+    jsonState += L"\"dark\":" + std::wstring(isDark ? L"true" : L"false") + L",";
+    jsonState += L"\"theme\":" + std::to_wstring((int)g_themeMode) + L",";
+    jsonState += L"\"systemDark\":" + std::wstring(IsSystemDarkMode() ? L"true" : L"false") + L",";
+    jsonState += L"\"anim\":" + std::wstring(g_animEnabled ? L"true" : L"false") + L","; jsonState += L"\"fontSize\":" + std::to_wstring(GetFontH()) + L",";
+    jsonState += L"\"caretTop\":" + std::to_wstring(caret.top) + L",";
+    jsonState += L"\"noIndex\":" + std::wstring(_spec.noIndex ? L"true" : L"false") + L",";
+    jsonState += L"\"clipboard\":" + std::wstring(_spec.clipboard ? L"true" : L"false") + L",";
+    jsonState += L"\"clipboardEmpty\":" + std::wstring(_spec.clipboardEmpty ? L"true" : L"false");
+    jsonState += L"}";
+
+    std::wstring payload = std::to_wstring(caret.left) + L"|" +
+                          std::to_wstring(caret.bottom) + L"|" +
+                          jsonState;
+
+    COPYDATASTRUCT cds;
+    cds.dwData = 1; // SHOW
+    cds.cbData = (DWORD)((payload.size() + 1) * sizeof(wchar_t));
+    cds.lpData = (void*)payload.c_str();
+    SendMessageW(hWebUI, WM_COPYDATA, (WPARAM)_hwnd, (LPARAM)&cds);
+
+    if (_hwnd && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) {
+        ShowWindow(_hwnd, SW_HIDE);
+    }
+    return true;
+}
+
 void CandidateWindow::Show(HWND owner, const RECT& caret, const CandSpec& spec)
 {
+    if (++_session == 0) ++_session;
+    _shown = true;
     if (spec.items.empty()) { Hide(); return; }
 
     // 毫秒级配置热重载自检：无论在哪个宿主应用中打字，设置改变瞬间热生效！
@@ -2227,103 +2393,48 @@ void CandidateWindow::Show(HWND owner, const RECT& caret, const CandSpec& spec)
         }
     }
 
-    bool wasHidden = !IsVisible();
-
     _spec = spec;
     if (_spec.cur < 0 || _spec.cur >= (int)_spec.items.size()) _spec.cur = 0;
 
-    HDC hdc = GetDC(nullptr);
-    RECT work;
-    CandWorkAreaForPoint(caret.left, caret.bottom, &work);
-    _layout = CandLayoutFor(hdc, _spec, caret, work);
-
-    // 计算当前选项目标胶囊精确坐标（100% 绑定 _layout 唯一真源，槽位与胶囊严丝合缝）
-    float curDpiScale = _layout.dpiScale > 0.0f ? _layout.dpiScale : 1.0f;
-    int padX = (int)(kPaddingX * curDpiScale + 0.5f);
-    int padY = (int)(kPaddingY * curDpiScale + 0.5f);
-
-    float targetX = (float)padX;
-    float targetW = 60.0f * curDpiScale;
-    float targetY = (float)padY;
-    float targetH = (float)_layout.slotH;
-
-    if (g_layoutDir == CandLayoutDir::Vertical) {
-        targetX = (float)padX;
-        targetW = (float)(_layout.w - padX * 2);
-        if (_spec.cur >= 0 && _spec.cur < (int)_spec.items.size() && _spec.cur < (int)_layout.itemYList.size()) {
-            targetY = (float)(_layout.itemYList[_spec.cur] - (int)(2.0f * curDpiScale + 0.5f));
-            targetH = (float)_layout.slotH;
-        }
-    } else {
-        targetY = (float)_layout.itemY;
-        targetH = (float)_layout.slotH;
-        if (_spec.cur >= 0 && _spec.cur < (int)_layout.itemX.size() && _spec.cur < (int)_layout.itemW.size()) {
-            targetX = (float)_layout.itemX[_spec.cur];
-            targetW = (float)_layout.itemW[_spec.cur];
-        }
-    }
-    ReleaseDC(nullptr, hdc);
-
-    if (_layout.w <= 0 || _layout.h <= 0) { Hide(); return; }
-
     // 优先采用 100% 毫无偏差对标 master_presets_showcase.html 的现代超清展厅 WebUI 候选窗
     HWND hWebUI = FindWindowW(L"MMfreeWebUICandClass", nullptr);
-    if (!hWebUI) {
+    if (!hWebUI && !WebUIStartingOrAlive()) {
         static ULONGLONG s_lastLaunch = 0;
         ULONGLONG now = GetTickCount64();
-        if (now - s_lastLaunch > 1500) {
+        if (now - s_lastLaunch > 3000) {
             s_lastLaunch = now;
-            wchar_t localApp[MAX_PATH] = { 0 };
-            std::wstring exe = L"MMfreeWebUI.exe";
-            if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp) == S_OK) {
-                exe = std::wstring(localApp) + L"\\MMfreeIME\\MMfreeWebUI.exe";
+            // 优先从 DLL 同目录启动宿主（如 C:\Program Files\NemesisIME\MMfreeWebUI.exe），其次回退 %LOCALAPPDATA%\MMfreeIME
+            std::wstring modDir = ModuleDirOfCandidateWindow();
+            std::wstring exe = modDir.empty() ? L"" : (modDir + L"\\MMfreeWebUI.exe");
+            if (exe.empty() || GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                wchar_t localApp[MAX_PATH] = { 0 };
+                if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp) == S_OK) {
+                    exe = std::wstring(localApp) + L"\\MMfreeIME\\MMfreeWebUI.exe";
+                }
             }
-            if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            if (exe.empty() || GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
                 exe = L"MMfreeWebUI.exe";
             }
             ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
         }
-        for (int retry = 0; retry < 30 && !hWebUI; ++retry) {
-            Sleep(15);
-            hWebUI = FindWindowW(L"MMfreeWebUICandClass", nullptr);
-        }
     }
 
     if (hWebUI != nullptr) {
-        bool isDark = IsDarkModeActive();
-        std::wstring jsonState = L"{";
-        jsonState += L"\"comp\":\"" + EscapeJson(_spec.compose) + L"\",";
-        jsonState += L"\"items\":[";
-        for (size_t i = 0; i < _spec.items.size() && (int)i < kCandPerPage; ++i) {
-            if (i > 0) jsonState += L",";
-            jsonState += L"\"" + EscapeJson(_spec.items[i]) + L"\"";
+        if (_pendingWebShow && _hwnd && IsWindow(_hwnd)) {
+            KillTimer(_hwnd, kTimerWebUIRetry);
         }
-        jsonState += L"],";
-        jsonState += L"\"cur\":" + std::to_wstring(_spec.cur) + L",";
-        jsonState += L"\"page\":" + std::to_wstring(_spec.page - 1) + L",";
-        jsonState += L"\"pages\":" + std::to_wstring(_spec.pages) + L",";
-        jsonState += L"\"style\":" + std::to_wstring((int)g_uiStyle) + L",";
-        jsonState += L"\"dark\":" + std::wstring(isDark ? L"true" : L"false") + L",";
-        jsonState += L"\"theme\":" + std::to_wstring((int)g_themeMode) + L",";
-        jsonState += L"\"systemDark\":" + std::wstring(IsSystemDarkMode() ? L"true" : L"false") + L",";
-        jsonState += L"\"fontSize\":14,";
-        jsonState += L"\"noIndex\":" + std::wstring(_spec.noIndex ? L"true" : L"false");
-        jsonState += L"}";
-
-        std::wstring payload = std::to_wstring(caret.left) + L"|" +
-                              std::to_wstring(caret.bottom) + L"|" +
-                              jsonState;
-
-        COPYDATASTRUCT cds;
-        cds.dwData = 1; // SHOW
-        cds.cbData = (DWORD)((payload.size() + 1) * sizeof(wchar_t));
-        cds.lpData = (void*)payload.c_str();
-        SendMessageW(hWebUI, WM_COPYDATA, 0, (LPARAM)&cds);
-
-        if (_hwnd && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) {
-            ShowWindow(_hwnd, SW_HIDE);
-        }
+        _pendingWebShow = false;
+        _pendingWebRetries = 0;
+        _SendWebUIShow(hWebUI, caret);
         return;
+    }
+
+    // MMfreeWebUI 尚未就绪（首次按键冷启动或刚拉起尚未建窗）：缓存本次显示并在 2 秒内每 80ms 自动补发，避免首键无框
+    _pendingWebShow = true;
+    _pendingCaret = caret;
+    _pendingWebRetries = 25;
+    if (_hwnd && IsWindow(_hwnd)) {
+        SetTimer(_hwnd, kTimerWebUIRetry, 80, nullptr);
     }
 
     // 严禁显示任何老旧 GDI+ 预设！用户要求 100% 现代超清展厅 WebUI 视觉系统
@@ -2335,13 +2446,20 @@ void CandidateWindow::Show(HWND owner, const RECT& caret, const CandSpec& spec)
 
 void CandidateWindow::Hide()
 {
+    _shown = false;
+    _pendingWebShow = false;
+    _pendingWebRetries = 0;
+    if (_hwnd && IsWindow(_hwnd)) {
+        KillTimer(_hwnd, kTimerWebUIRetry);
+    }
+    if (++_session == 0) ++_session;
     HWND hWebUI = FindWindowW(L"MMfreeWebUICandClass", nullptr);
     if (hWebUI != nullptr) {
         COPYDATASTRUCT cds;
         cds.dwData = 2; // HIDE
         cds.cbData = 0;
         cds.lpData = nullptr;
-        SendMessageW(hWebUI, WM_COPYDATA, 0, (LPARAM)&cds);
+        SendMessageW(hWebUI, WM_COPYDATA, (WPARAM)_hwnd, (LPARAM)&cds);
     }
 
     if (_hwnd != nullptr && IsWindowVisible(_hwnd)) {
@@ -2359,6 +2477,13 @@ void CandidateWindow::Hide()
         _spotlightFocus = 0.0f;
         _surgeSpeed = 0.0f;
     }
+}
+
+void CandidateWindow::ScheduleIdleFlush(unsigned delayMs)
+{
+    // Keep the first deadline: continuous typing must not defer persistence forever.
+    if (_hwnd && !_idleFlushScheduled)
+        _idleFlushScheduled = SetTimer(_hwnd, 0x4D46, (std::max)(1u, delayMs), nullptr) != 0;
 }
 
 } // namespace py

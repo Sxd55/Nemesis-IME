@@ -1,0 +1,21 @@
+/* Approved round-3/B04 replaces acid (17), preserving its configuration ID. */
+.lab-new[data-look=acid]{--bg:#e6edc4;--fg:#171d12;--idx:#171d12;--hbg:#161c0d;--hfg:#e0ff55;--r:2px;--hr:0px;--bw:0px;--sh:0 14px 25px -19px #1b2a0b99;--cut-x:18px;--cut-y:14.142857142857142px;padding:6px 16px;gap:3px;border:0;isolation:isolate;clip-path:polygon(0 0,calc(100% - var(--cut-x)) 0,100% var(--cut-y),100% 100%,var(--cut-x) 100%,0 calc(100% - var(--cut-y)))}
+body.dark-theme .lab-new[data-look=acid]{--bg:#20251b;--fg:#d9ff45;--idx:#d9ff45;--hbg:#d9ff24;--hfg:#171c0b}
+.lab-new[data-look=acid]::before,.lab-new[data-look=acid]::after{display:none!important}
+.lab-new[data-look=acid] .cand-item,.lab-new[data-look=acid] .cand-item.active{transform:none!important;border:0;border-radius:0;clip-path:polygon(0 0,calc(100% - 9px) 0,100% 7.071428571428571px,100% 100%,9px 100%,0 calc(100% - 7.071428571428571px))}
+.lab-new[data-look=acid] .cand-item{padding:3px 7px;gap:5px}
+.lab-new[data-look=acid] .lab-pill{--cut-x:9px;--cut-y:7.071428571428571px;box-shadow:none!important;border:0!important;border-radius:0!important;clip-path:polygon(0 0,calc(100% - var(--cut-x)) 0,100% var(--cut-y),100% 100%,var(--cut-x) 100%,0 calc(100% - var(--cut-y)))}
+.acid-background{position:absolute;inset:-4px;z-index:0;overflow:hidden;pointer-events:none;background:repeating-linear-gradient(117deg,transparent 0 3px,#6e79251a 3px 4px);transform-origin:center}
+.acid-background i{position:absolute;inset:-140% -30%;display:block;background:linear-gradient(110deg,transparent 27%,#d9ff2470 46%,#fffa 50%,#a9bcbc77 56%,transparent 69%);transform:translateX(-25%);animation:acid-foil-drift 10s ease-in-out infinite alternate;pointer-events:none}
+@keyframes acid-foil-drift{to{transform:translateX(25%);opacity:.65}}
+body.dark-theme .acid-background i{background:linear-gradient(110deg,transparent 30%,#87a01b55 47%,#b4c1a644 50%,#566b6260 55%,transparent 67%);animation-name:acid-foil-drift-dark}
+@keyframes acid-foil-drift-dark{from{transform:translateX(-25%);opacity:.16}to{transform:translateX(25%);opacity:.28}}
+.acid-pressure{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.acid-pressure i{display:block;position:absolute;transform-origin:center;pointer-events:none;will-change:transform,opacity}
+.acid-material-pressure{background:linear-gradient(110deg,transparent 5%,#8eaa3040 30%,#d9ff2499 48%,#93a27555 66%,transparent 95%);border-radius:40%}
+.acid-refraction-field{background:linear-gradient(115deg,transparent 25%,#d9ff24 42%,#ffffffa0 49%,#a9bcbc99 55%,transparent 72%);clip-path:polygon(0 0,95% 0,100% 33%,100% 100%,5% 100%,0 67%)}
+.acid-background[data-paused=true] i{animation-play-state:paused!important}
+.acid-background[hidden],.acid-pressure[hidden]{display:none!important}
+
+/* Approved S4 mini size; maintain the B04 cut slope and motion. */
+.lab-new[data-look=acid] .cand-list{gap:3px}

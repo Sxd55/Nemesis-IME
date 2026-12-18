@@ -9,6 +9,7 @@
 #include <cctype>
 #include <ctime>
 #include <chrono>
+#include <algorithm>
 
 namespace py {
 
@@ -422,6 +423,130 @@ inline std::vector<std::wstring> GetDateTimeCandidates(const std::string& cmd) {
 
 } // namespace vmode_detail
 
+namespace vmode_detail {
+// 数值格式化：整数原样输出，小数最多保留 4 位并去掉末尾的 0
+inline std::wstring FormatNumber(double value) {
+    if (!std::isfinite(value)) return L"";
+    std::wostringstream out;
+    if (std::abs(value - std::round(value)) < 1e-9 && std::abs(value) < 9e15) {
+        out << (long long)std::round(value);
+        return out.str();
+    }
+    out << std::fixed << std::setprecision(4) << value;
+    std::wstring num = out.str();
+    if (num.find(L'.') != std::wstring::npos) {
+        while (!num.empty() && num.back() == L'0') num.pop_back();
+        if (!num.empty() && num.back() == L'.') num.pop_back();
+    }
+    return num;
+}
+
+// 无符号整数转任意进制文本（2/8/16）
+inline std::wstring ToRadix(unsigned long long value, unsigned radix) {
+    static const wchar_t kDigits[] = L"0123456789ABCDEF";
+    if (value == 0) return L"0";
+    std::wstring s;
+    while (value) { s.insert(s.begin(), kDigits[value % radix]); value /= radix; }
+    return s;
+}
+
+// 进制转换：0x 十六进制 / 0b 二进制 / 0o 八进制 -> 十进制及其他进制
+inline bool RadixCandidates(const std::string& lower, std::vector<std::wstring>& out) {
+    if (lower.size() < 3 || lower[0] != '0') return false;
+    unsigned radix = 0;
+    if (lower[1] == 'x') radix = 16;
+    else if (lower[1] == 'b') radix = 2;
+    else if (lower[1] == 'o') radix = 8;
+    else return false;
+    const std::string digits = lower.substr(2);
+    if (digits.empty() || digits.size() > (radix == 2 ? 64u : (radix == 8 ? 21u : 16u))) return false;
+    unsigned long long value = 0;
+    for (char c : digits) {
+        unsigned d = 0;
+        if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a' + 10);
+        else return false;
+        if (d >= radix) return false;
+        if (value > (~0ULL - d) / radix) return false; // 溢出保护
+        value = value * radix + d;
+    }
+    std::wostringstream dec; dec << value;
+    out.push_back(dec.str());
+    if (radix != 16) out.push_back(L"0x" + ToRadix(value, 16));
+    if (radix != 2) out.push_back(L"0b" + ToRadix(value, 2));
+    if (radix != 8) out.push_back(L"0o" + ToRadix(value, 8));
+    return true;
+}
+
+// 百分数：把表达式中“数字%”（其后不是数字/小数点/左括号）改写为 (数字/100)，
+// 这样 200*15% -> 30，50% -> 0.5；而 10%3 仍保持取模语义。
+inline bool RewritePercent(const std::string& body, std::string& out) {
+    out.clear();
+    bool changed = false;
+    for (size_t i = 0; i < body.size(); ++i) {
+        const char c = body[i];
+        const char next = i + 1 < body.size() ? body[i + 1] : '\0';
+        const bool operandFollows = (next >= '0' && next <= '9') || next == '.' || next == '(';
+        if (c == '%' && !operandFollows) {
+            size_t start = out.size();
+            while (start > 0 && (isdigit((unsigned char)out[start - 1]) || out[start - 1] == '.')) --start;
+            if (start == out.size()) return false;
+            const std::string number = out.substr(start);
+            out.resize(start);
+            out += "(" + number + "/100)";
+            changed = true;
+        } else {
+            out += c;
+        }
+    }
+    return changed;
+}
+
+// 温度与常用单位换算：37c -> 98.6°F，100f -> 37.8°C，10km -> 6.2137英里，
+// 5mi -> 8.0467公里，70kg -> 154.3236磅，10lb -> 4.5359公斤，180cm -> 5英尺10.9英寸
+inline bool UnitCandidates(const std::string& lower, std::vector<std::wstring>& out) {
+    size_t split = 0;
+    while (split < lower.size() && (isdigit((unsigned char)lower[split]) || lower[split] == '.' ||
+           (split == 0 && lower[split] == '-'))) ++split;
+    if (split == 0 || split == lower.size()) return false;
+    const std::string number = lower.substr(0, split), unit = lower.substr(split);
+    if (std::count(number.begin(), number.end(), '.') > 1) return false;
+    double v = 0;
+    try { size_t used = 0; v = std::stod(number, &used); if (used != number.size()) return false; }
+    catch (...) { return false; }
+    const std::wstring src(number.begin(), number.end());
+    if (unit == "c") {
+        out.push_back(FormatNumber(v * 9.0 / 5.0 + 32.0) + L"°F");
+        out.push_back(src + L"°C");
+    } else if (unit == "f") {
+        out.push_back(FormatNumber((v - 32.0) * 5.0 / 9.0) + L"°C");
+        out.push_back(src + L"°F");
+    } else if (unit == "km") {
+        out.push_back(FormatNumber(v * 0.621371) + L"英里");
+        out.push_back(src + L"公里");
+    } else if (unit == "mi") {
+        out.push_back(FormatNumber(v * 1.609344) + L"公里");
+        out.push_back(src + L"英里");
+    } else if (unit == "kg") {
+        out.push_back(FormatNumber(v * 2.204623) + L"磅");
+        out.push_back(src + L"公斤");
+    } else if (unit == "lb") {
+        out.push_back(FormatNumber(v * 0.45359237) + L"公斤");
+        out.push_back(src + L"磅");
+    } else if (unit == "cm") {
+        const double inches = v / 2.54;
+        const double feet = std::floor(inches / 12.0);
+        out.push_back(FormatNumber(inches) + L"英寸");
+        if (feet >= 1) out.push_back(FormatNumber(feet) + L"英尺" + FormatNumber(std::round((inches - feet * 12.0) * 10.0) / 10.0) + L"英寸");
+    } else if (unit == "in") {
+        out.push_back(FormatNumber(v * 2.54) + L"厘米");
+    } else {
+        return false;
+    }
+    return true;
+}
+} // namespace vmode_detail
+
 // 判断是否激活 v 模式
 inline bool IsVMode(const std::string& raw) {
     if (raw.size() < 2) return false;
@@ -456,6 +581,12 @@ inline std::vector<std::wstring> GetVModeCandidates(const std::string& raw) {
         return vmode_detail::GetDateTimeCandidates(lowerBody);
     }
 
+    // 1.5 进制转换（v0xff / v0b1010 / v0o17）与单位换算（v37c / v100f / v10km / v70kg / v180cm）
+    if (vmode_detail::RadixCandidates(lowerBody, cands) || vmode_detail::UnitCandidates(lowerBody, cands)) {
+        cands.push_back(std::wstring(body.begin(), body.end()));
+        return cands;
+    }
+
     // 2. 检查是否为算式（包含 + - * / ^ % ( )）
     bool hasOp = false;
     for (size_t i = 0; i < body.size(); ++i) {
@@ -467,16 +598,27 @@ inline std::vector<std::wstring> GetVModeCandidates(const std::string& raw) {
 
     if (hasOp) {
         double mathResult = 0;
-        if (vmode_detail::EvaluateMathExpression(body, mathResult)) {
+        // 百分数改写：200*15% -> 200*(15/100)；10%3 仍为取模
+        std::string expr = body, percent;
+        if (vmode_detail::RewritePercent(body, percent)) expr = percent;
+        if (vmode_detail::EvaluateMathExpression(expr, mathResult) && std::isfinite(mathResult)) {
             // 格式化计算结果
             std::wostringstream wossResult, wossFull;
-            if (std::abs(mathResult - std::round(mathResult)) < 1e-9) {
+            if (std::abs(mathResult - std::round(mathResult)) < 1e-9 &&
+                std::abs(mathResult) < 9e15) {
                 long long intAns = (long long)std::round(mathResult);
                 wossResult << intAns;
                 wossFull << std::wstring(body.begin(), body.end()) << L"=" << intAns;
             } else {
-                wossResult << std::fixed << std::setprecision(4) << mathResult;
-                wossFull << std::wstring(body.begin(), body.end()) << L"=" << wossResult.str();
+                std::wostringstream tmp;
+                tmp << std::fixed << std::setprecision(4) << mathResult;
+                std::wstring num = tmp.str();
+                if (num.find(L'.') != std::wstring::npos) {
+                    while (!num.empty() && num.back() == L'0') num.pop_back();
+                    if (!num.empty() && num.back() == L'.') num.pop_back();
+                }
+                wossResult << num;
+                wossFull << std::wstring(body.begin(), body.end()) << L"=" << num;
             }
             cands.push_back(wossResult.str()); // 候选 1: 纯结果
             cands.push_back(wossFull.str());   // 候选 2: 完整等式
@@ -518,6 +660,12 @@ inline std::vector<std::wstring> GetVModeCandidates(const std::string& raw) {
             // 序号数字（①, ⒈, ⑴, Ⅰ）
             std::vector<std::wstring> sp = vmode_detail::ToSpecialNumberForms(v);
             for (const auto& s : sp) cands.push_back(s);
+
+            // 十六进制 / 二进制表示（便于编程场景）
+            if (v > 0) {
+                cands.push_back(L"0x" + vmode_detail::ToRadix((unsigned long long)v, 16));
+                if (v < 65536) cands.push_back(L"0b" + vmode_detail::ToRadix((unsigned long long)v, 2));
+            }
         }
     }
 

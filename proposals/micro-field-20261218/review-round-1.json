@@ -1,0 +1,54 @@
+{
+  "reviewRound": "micro-field-20261218-r1",
+  "recordedAt": "2026-12-18T04:05:14Z",
+  "source": "live DOM from http://127.0.0.1:18765/index.html",
+  "summary": {
+    "keep": ["mf01-needles", "mf04-caustic"],
+    "revise": ["mf02-bayer", "mf05-topo", "mf06-halftone"],
+    "drop": ["mf03-grid"]
+  },
+  "items": [
+    {
+      "id": "mf01-needles",
+      "code": "MF01",
+      "name": "磁针场 · Magnetic Needles",
+      "decision": "keep",
+      "note": ""
+    },
+    {
+      "id": "mf02-bayer",
+      "code": "MF02",
+      "name": "有序抖动场 · Bayer Dither",
+      "decision": "revise",
+      "note": "特效不明显"
+    },
+    {
+      "id": "mf03-grid",
+      "code": "MF03",
+      "name": "弹性晶格 · Gravity Grid",
+      "decision": "drop",
+      "note": ""
+    },
+    {
+      "id": "mf04-caustic",
+      "code": "MF04",
+      "name": "水下焦散 · Caustic Pool",
+      "decision": "keep",
+      "note": ""
+    },
+    {
+      "id": "mf05-topo",
+      "code": "MF05",
+      "name": "测绘等高线 · Topo Contour",
+      "decision": "revise",
+      "note": "动态特效不明显"
+    },
+    {
+      "id": "mf06-halftone",
+      "code": "MF06",
+      "name": "半调印刷 · Halftone Screen",
+      "decision": "revise",
+      "note": "没有动态特效"
+    }
+  ]
+}

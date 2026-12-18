@@ -58,6 +58,17 @@ static void _UnregisterComServer()
 // ---------------- TSF Profile 注册 ----------------
 static HRESULT _RegisterProfile()
 {
+    // The approved brand is the first icon group (resource 101) embedded in
+    // this DLL. AddLanguageProfile takes a zero-based icon index, not the
+    // numeric resource identifier. A null filename gives Windows' generic
+    // icon, even when the DLL itself already contains the brand resources.
+    WCHAR szIconFile[MAX_PATH] = { 0 };
+    const DWORD iconPathLength = GetModuleFileNameW(g_hInst, szIconFile, ARRAYSIZE(szIconFile));
+    if (iconPathLength == 0)
+        return HRESULT_FROM_WIN32(GetLastError());
+    if (iconPathLength >= ARRAYSIZE(szIconFile))
+        return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+
     ITfInputProcessorProfiles* pProfiles = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_ITfInputProcessorProfiles, (void**)&pProfiles);
@@ -73,7 +84,13 @@ static HRESULT _RegisterProfile()
             GUID_TEXTSERVICE_PROFILE,
             TIP_PROFILE_DESC,
             (ULONG)wcslen(TIP_PROFILE_DESC),
-            nullptr, 0, 0);
+            szIconFile, iconPathLength, 0);
+        if (SUCCEEDED(hr))
+        {
+            // 机器级默认启用（HKLM Enable=1）：即使安装器在管理员 UAC 令牌下运行，普通登录用户切换后也能直接激活
+            pProfiles->EnableLanguageProfileByDefault(
+                CLSID_TextService, TIP_LANGID, GUID_TEXTSERVICE_PROFILE, TRUE);
+        }
     }
     pProfiles->Release();
     return hr;
@@ -106,6 +123,11 @@ static HRESULT _RegisterCategories()
     hr = pCat->RegisterCategory(CLSID_TextService, GUID_TFCAT_TIP_KEYBOARD, CLSID_TextService);
     // 支持 UI 元素（最小骨架给上，便于出现在输入法列表）
     pCat->RegisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, CLSID_TextService);
+    // 兼容 Windows 10/11 现代/沉浸式应用（新版记事本、Edge、搜索、设置、Terminal、UWP 等）与安全桌面
+    if (SUCCEEDED(hr)) hr = pCat->RegisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, CLSID_TextService);
+    if (SUCCEEDED(hr)) hr = pCat->RegisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_SECUREMODE, CLSID_TextService);
+    if (SUCCEEDED(hr)) hr = pCat->RegisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, CLSID_TextService);
+    if (SUCCEEDED(hr)) hr = pCat->RegisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, CLSID_TextService);
     pCat->Release();
     return hr;
 }
@@ -120,6 +142,10 @@ static HRESULT _UnregisterCategories()
 
     pCat->UnregisterCategory(CLSID_TextService, GUID_TFCAT_TIP_KEYBOARD, CLSID_TextService);
     pCat->UnregisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, CLSID_TextService);
+    pCat->UnregisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, CLSID_TextService);
+    pCat->UnregisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_SECUREMODE, CLSID_TextService);
+    pCat->UnregisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, CLSID_TextService);
+    pCat->UnregisterCategory(CLSID_TextService, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, CLSID_TextService);
     pCat->Release();
     return S_OK;
 }

@@ -24,8 +24,8 @@ extern const WCHAR TIP_PROFILE_DESC[];
 extern HINSTANCE g_hInst;      // 模块句柄
 extern LONG g_cRefDll;         // 存活对象计数（DllCanUnloadNow 用）
 
-// 崩溃取证（DllMain.cpp）：TipCrumb 记录关键动作到环形缓冲；进程崩溃时
-// 缓冲内容连同异常现场写入 tip_crash.log 并生成 minidump（tip_crash_*.dmp）。
+// Crash diagnostics retain only exception/module metadata. Legacy TipCrumb is a
+// no-op: no input text, key history, register contents or process memory dumps.
 void TipCrumb(const char* fmt, ...);
 void TipCrashInit();
 

@@ -1,0 +1,29 @@
+#include <windows.h>
+#include "build-version.h"
+101 ICON "assets/brand/mnemosyne.ico"
+102 ICON "assets/brand/mnemosyne-light.ico"
+103 ICON "assets/brand/mnemosyne-dark.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION MNEMOSYNE_FILE_VERSION
+ PRODUCTVERSION MNEMOSYNE_FILE_VERSION
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS VS_FF_PRIVATEBUILD
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_UNKNOWN
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "ProductName", "Nemesis\0"
+   VALUE "FileVersion", MNEMOSYNE_FILE_VERSION_STRING "\0"
+   VALUE "ProductVersion", MNEMOSYNE_VERSION "\0"
+   VALUE "PrivateBuild", MNEMOSYNE_BUILD_ID "\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

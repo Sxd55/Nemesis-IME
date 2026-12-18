@@ -33,19 +33,6 @@ static std::string Utf8Of(const std::wstring& text)
     return s;
 }
 
-static bool AppendFile(const std::wstring& path, const std::string& body)
-{
-    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    bool ok = true;
-    if (!body.empty()) ok = WriteFile(h, body.data(), (DWORD)body.size(), &written, nullptr) != 0;
-    WriteFile(h, "\r\n", 2, &written, nullptr);
-    CloseHandle(h);
-    return ok;
-}
-
 static bool ReadFileAll(const std::wstring& path, std::string* out)
 {
     out->clear();
@@ -62,36 +49,12 @@ static bool ReadFileAll(const std::wstring& path, std::string* out)
     return true;
 }
 
-bool CommitSeq(const std::wstring& dllDir, const std::wstring& text,
+bool CommitSeq(const std::wstring& /*dllDir*/, const std::wstring& /*text*/,
                std::string* seqOut, std::string* ticksOut)
 {
-    try {
-        if (text.empty() || dllDir.empty()) return false;
-
-        static volatile LONG s_seq = 0;
-        LONG seq = InterlockedIncrement(&s_seq);
-        unsigned long long ticks = (unsigned long long)GetTickCount64();
-
-        char head[96] = { 0 };
-        StringCchPrintfA(head, sizeof(head), "%lu-%ld\t%llu\t",
-                         (unsigned long)GetCurrentProcessId(), seq, ticks);
-        if (seqOut) {
-            char s[64] = { 0 };
-            StringCchPrintfA(s, sizeof(s), "%lu-%ld", (unsigned long)GetCurrentProcessId(), seq);
-            *seqOut = s;
-        }
-        if (ticksOut) {
-            char t[32] = { 0 };
-            StringCchPrintfA(t, sizeof(t), "%llu", ticks);
-            *ticksOut = t;
-        }
-
-        std::string line = head;
-        line += Utf8Of(text);
-        return AppendFile(DirFile(dllDir, L"tip_csc.log"), line);
-    } catch (...) {
-        return false;
-    }
+    if (seqOut) seqOut->clear();
+    if (ticksOut) ticksOut->clear();
+    return false;
 }
 
 void Commit(const std::wstring& dllDir, const std::wstring& text)

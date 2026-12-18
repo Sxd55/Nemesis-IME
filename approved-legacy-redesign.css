@@ -1,0 +1,214 @@
+/* 2026-12-18 老预设重做全套审定通过正式样式（7 套升级：8、10、11、18、19、28、29；
+   ID 17 酸性切片保持原版；ID 21 电光脉冲已按审核淘汰）。严格 14px 紧凑无拼音栏，横排拼音与竖排剪贴板全适配。 */
+
+body.lab-composed .ime-card.ime-card[data-look^="lr-"]{
+  overflow:hidden!important;
+  isolation:isolate;
+  clip-path:none!important;
+  filter:none!important;
+  backdrop-filter:none!important;
+  gap:4px!important;
+}
+.ime-card[data-look^="lr-"]::before,
+.ime-card[data-look^="lr-"]::after{display:none!important}
+.ime-card[data-look^="lr-"] .lr-canvas-2d,
+.ime-card[data-look^="lr-"] .lr-canvas-gl{
+  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;
+}
+.ime-wrapper > .lr-ios27-canvas{
+  position:absolute;pointer-events:none;z-index:0;display:block;
+}
+.ime-card[data-look^="lr-"] .lab-pill{
+  box-sizing:border-box;z-index:1;pointer-events:none;
+}
+.ime-card[data-look^="lr-"] .cand-list{position:relative;z-index:2;gap:2px!important}
+.ime-card[data-look^="lr-"] .cand-item{
+  padding:3px 8px!important;border:0!important;background:transparent!important;
+  box-shadow:none!important;font-weight:500!important;transition:color .12s ease!important;
+}
+.ime-card[data-look^="lr-"] .cand-item:hover,
+.ime-card[data-look^="lr-"] .cand-item.active:hover{background:transparent!important}
+.ime-card[data-look^="lr-"]:not(.clip-panel) .cand-text{overflow:visible!important}
+.ime-card[data-look^="lr-"] .cand-idx{color:inherit!important;font-family:"Cascadia Mono",Consolas,monospace;opacity:.68}
+.ime-card[data-look^="lr-"] #cand-pager{
+  position:relative;z-index:2;font-family:"Cascadia Mono",Consolas,monospace;opacity:.72;
+}
+body.lab-composed .ime-card.ime-card.clip-panel[data-look^="lr-"] .cand-item{padding:4px 10px!important}
+
+/* ===== ID 8: 字符故障 · React Bits LetterGlitch ===== */
+body.lab-composed .ime-card.ime-card[data-look="lr-letterglitch"]{
+  background:#050709!important;
+  border:1px solid rgba(97,220,163,.26)!important;
+  border-radius:12px!important;
+  color:#d0e6df!important;
+  padding:5px 10px!important;
+  box-shadow:0 6px 14px rgba(0,0,0,.46),inset 0 1px 0 rgba(97,220,163,.16)!important;
+}
+.ime-card[data-look="lr-letterglitch"] .lab-pill{
+  border-radius:8px!important;
+  background:rgba(7,14,15,.72)!important;
+  backdrop-filter:blur(4px)!important;
+  border:1px solid rgba(97,220,163,.72)!important;
+  box-shadow:0 0 14px rgba(97,220,163,.22),inset 0 0 8px rgba(97,179,220,.16)!important;
+}
+.ime-card[data-look="lr-letterglitch"] .cand-item{
+  color:#d0e6df!important;text-shadow:0 1px 4px rgba(0,0,0,.92)!important;
+}
+.ime-card[data-look="lr-letterglitch"] .cand-item.active{
+  color:#ffffff!important;font-weight:600!important;text-shadow:0 0 10px rgba(97,220,163,.65)!important;
+}
+.ime-card[data-look="lr-letterglitch"] .cand-item.active .cand-idx{color:#61dca3!important;opacity:1;font-weight:700}
+.ime-card[data-look="lr-letterglitch"] #cand-pager{color:#61b3dc!important}
+.ime-card[data-look="lr-letterglitch"] .clip-badge{border-color:rgba(97,220,163,.65);color:#61dca3;background:rgba(5,10,12,.85);opacity:1}
+
+/* ===== ID 10: 分形脉冲 · Iridescent Silk（WebGL2 浅底丝绸） ===== */
+body.lab-composed .ime-card.ime-card[data-look="lr-fractal-light"]{
+  background:#f6f1fa!important;
+  border:1px solid rgba(168,125,215,.38)!important;
+  border-radius:999px!important;
+  padding:4px 12px!important;
+  color:#3d2f52!important;
+  box-shadow:0 4px 12px rgba(130,90,185,.20)!important;
+}
+body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-fractal-light"]{
+  border-radius:14px!important;padding:8px 10px!important;
+}
+.ime-card[data-look="lr-fractal-light"] .lab-pill{
+  border-radius:999px!important;
+  border:1px solid rgba(255,255,255,.92)!important;
+  background:linear-gradient(135deg,rgba(255,255,255,.68),rgba(255,255,255,.26))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 2px 8px rgba(139,92,246,.18)!important;
+}
+.ime-card.clip-panel[data-look="lr-fractal-light"] .lab-pill{border-radius:9px!important}
+.ime-card[data-look="lr-fractal-light"] .cand-item{color:#3d2f52!important;font-weight:600!important}
+.ime-card[data-look="lr-fractal-light"] .cand-item.active{color:#1b0f2e!important;text-shadow:0 0 6px rgba(255,255,255,.92)!important}
+.ime-card[data-look="lr-fractal-light"] .cand-item.active .cand-idx{color:#9333ea!important;opacity:1;font-weight:700}
+.ime-card[data-look="lr-fractal-light"] #cand-pager{color:#5b4378!important}
+.ime-card[data-look="lr-fractal-light"] .clip-badge{border-color:rgba(147,51,234,.38);color:#6b21a8;background:rgba(255,255,255,.78);opacity:1}
+
+/* ===== ID 11: 液态玻璃 · Apple iOS 26/27 真物理 WebGL2 液态玻璃 ===== */
+body.lab-composed .ime-card.ime-card[data-look="lr-ios27-glass"]{
+  position:relative;z-index:1;
+  background:transparent!important;
+  border:0!important;
+  box-shadow:none!important;
+  border-radius:999px!important;
+  padding:6px 14px!important;
+  overflow:visible!important;
+  color:#0f172a!important;
+}
+body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-ios27-glass"]{
+  border-radius:20px!important;padding:9px 12px 10px!important;
+}
+.ime-card[data-look="lr-ios27-glass"] .lab-pill{
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}
+.ime-card[data-look="lr-ios27-glass"] .cand-item{
+  padding:4px 10px!important;font-weight:600!important;
+  color:#0f172a!important;text-shadow:0 1px 4px rgba(255,255,255,.6)!important;
+  transition:transform .16s cubic-bezier(.22,1,.36,1),color .12s ease!important;
+}
+body.lab-composed .ime-card.ime-card[data-look="lr-ios27-glass"]:not(.clip-panel) .cand-item.active{
+  transform:scale(1.05)!important;
+}
+.ime-card[data-look="lr-ios27-glass"] .cand-item.active{color:#020617!important;font-weight:700!important}
+.ime-card[data-look="lr-ios27-glass"] .cand-item.active .cand-idx{color:#0284c7!important;opacity:1;font-weight:800}
+.ime-card[data-look="lr-ios27-glass"] #cand-pager{color:#0f172a!important;opacity:.75}
+.ime-card[data-look="lr-ios27-glass"] .clip-badge{
+  border:1px solid rgba(15,23,42,.20);color:#0f172a;background:rgba(255,255,255,.48);border-radius:999px;opacity:1;
+}
+/* 深色底层自动反白高对比 */
+.ime-card[data-look="lr-ios27-glass"].ios27-on-dark,
+.ime-card[data-look="lr-ios27-glass"].ios27-on-dark .cand-item{
+  color:#f8fafc!important;text-shadow:0 1px 6px rgba(0,0,0,.65)!important;
+}
+.ime-card[data-look="lr-ios27-glass"].ios27-on-dark .cand-item.active{color:#ffffff!important}
+.ime-card[data-look="lr-ios27-glass"].ios27-on-dark .cand-item.active .cand-idx{color:#7dd3fc!important}
+.ime-card[data-look="lr-ios27-glass"].ios27-on-dark #cand-pager{color:#e2e8f0!important}
+.ime-card[data-look="lr-ios27-glass"].ios27-on-dark .clip-badge{
+  border-color:rgba(255,255,255,.36);color:#f8fafc;background:rgba(15,23,42,.40);
+}
+
+/* ===== ID 18: 波普艺术 · 沃霍尔丝网刮墨（Silkscreen Pop） ===== */
+body.lab-composed .ime-card.ime-card[data-look="lr-pop-silk"]{
+  background:#faf6eb!important;
+  border:2px solid #111111!important;
+  border-radius:4px!important;
+  color:#161616!important;
+  padding:5px 9px!important;
+  box-shadow:4px 4px 0 #111111!important;
+}
+.ime-card[data-look="lr-pop-silk"] .lab-pill{
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}
+.ime-card[data-look="lr-pop-silk"] .cand-item{color:#161616!important;font-weight:700!important}
+.ime-card[data-look="lr-pop-silk"] .cand-item.active{color:#0c0c0c!important}
+.ime-card[data-look="lr-pop-silk"] .cand-item.active .cand-idx{color:#111111!important;opacity:1;font-weight:800}
+.ime-card[data-look="lr-pop-silk"] #cand-pager{color:#111111!important;opacity:.82;font-weight:700}
+.ime-card[data-look="lr-pop-silk"] .clip-badge{background:#111111;color:#ffde00;border:0;border-radius:2px;opacity:1}
+
+/* ===== ID 19: 合成波 · 超空间星轨 + 透视网格线脉冲 ===== */
+body.lab-composed .ime-card.ime-card[data-look="lr-synth-hyper"]{
+  background:#110424!important;
+  border:1px solid rgba(255,62,208,.55)!important;
+  border-radius:9px!important;
+  color:#e4ccf8!important;
+  padding:5px 9px!important;
+  box-shadow:0 0 0 1px rgba(46,242,255,.22),0 6px 14px rgba(8,2,22,.48)!important;
+}
+.ime-card[data-look="lr-synth-hyper"] .lab-pill{
+  border-radius:6px!important;
+  background:linear-gradient(135deg,rgba(255,46,196,.30),rgba(46,242,255,.22))!important;
+  border:1px solid rgba(46,242,255,.78)!important;
+  box-shadow:0 0 10px rgba(46,242,255,.32)!important;
+}
+.ime-card[data-look="lr-synth-hyper"] .cand-item{color:#e4ccf8!important}
+.ime-card[data-look="lr-synth-hyper"] .cand-item.active{color:#ffffff!important;text-shadow:0 0 9px rgba(46,242,255,.88)!important}
+.ime-card[data-look="lr-synth-hyper"] .cand-item.active .cand-idx{color:#ffe45e!important;opacity:1}
+.ime-card[data-look="lr-synth-hyper"] #cand-pager{color:#b58cf2!important}
+.ime-card[data-look="lr-synth-hyper"] .clip-badge{border-color:#ff2ec4;color:#fface8;background:rgba(24,5,44,.88);opacity:1}
+
+/* ===== ID 28: 电子墨水屏 · reMarkable 电泳局刷 ===== */
+body.lab-composed .ime-card.ime-card[data-look="lr-eink-rm"]{
+  background:#f4f1e8!important;
+  border:2px solid #d1cac0!important;
+  border-radius:5px!important;
+  color:#1e1d1a!important;
+  padding:5px 9px 7px!important;
+  box-shadow:0 0 0 1px #9e9688,inset 0 1px 3px rgba(0,0,0,.16),0 5px 12px rgba(0,0,0,.22)!important;
+}
+.ime-card[data-look="lr-eink-rm"] .lab-pill{
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}
+.ime-card[data-look="lr-eink-rm"] .cand-item{color:#1e1d1a!important;border-radius:2px!important}
+.ime-card[data-look="lr-eink-rm"] .cand-item.active{color:#f5f2ea!important;font-weight:600!important}
+.ime-card[data-look="lr-eink-rm"] .cand-item.active .cand-idx{color:#f8b4a6!important;opacity:1}
+.ime-card[data-look="lr-eink-rm"] #cand-pager{color:#5c574d!important}
+.ime-card[data-look="lr-eink-rm"] .clip-badge{border:1px solid #c84b31;color:#c84b31;background:#f4f1e8;border-radius:2px;opacity:1}
+
+/* ===== ID 29: 瑞士网格 · Swiss Kinetic Grid ===== */
+body.lab-composed .ime-card.ime-card[data-look="lr-swiss-grid"]{
+  background:#ffffff!important;
+  border:1.5px solid #111111!important;
+  border-radius:0!important;
+  color:#111111!important;
+  padding:5px 9px!important;
+  box-shadow:5px 5px 0 #e30613!important;
+}
+.ime-card[data-look="lr-swiss-grid"] .lab-pill{
+  background:#111111!important;border-radius:0!important;border:0!important;box-shadow:none!important;
+}
+.ime-card[data-look="lr-swiss-grid"] .cand-item{color:#111111!important;font-weight:700!important;align-items:flex-start!important}
+.ime-card[data-look="lr-swiss-grid"] .cand-idx{
+  font:700 10px/1 "Helvetica Neue",Arial,sans-serif!important;
+  color:#e30613!important;opacity:1!important;position:relative;top:2px;
+}
+.ime-card[data-look="lr-swiss-grid"] .cand-item.active{color:#ffffff!important}
+.ime-card[data-look="lr-swiss-grid"] .cand-item.active .cand-idx{color:#ff525c!important}
+.ime-card[data-look="lr-swiss-grid"] #cand-pager{
+  font:700 13px/1 "Helvetica Neue",Arial,sans-serif!important;
+  color:#e30613!important;border-left:2px solid #111111;padding-left:6px;opacity:1!important;
+}
+.ime-card[data-look="lr-swiss-grid"] .clip-badge{
+  border:1.5px solid #111111;color:#ffffff;background:#e30613;border-radius:0;opacity:1;
+}

@@ -7,12 +7,14 @@
 #include "SymbolTable.h"
 #include "VMode.h"
 #include "EnglishDict.h"
+#include "sentence-model.h"
 
 #include <algorithm>
 #include <cstring>
 #include <cwchar>
 #include <fstream>
 #include <ctime>
+#include <cmath>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -29,28 +31,20 @@ static const int MAX_CHARS_PER_SYL = 64;   // 同一音节返回的单字上限
 static const int JOIN_CHARS_PER_SYL = 3;   // 逐音节拼接时每音节取前 N 字
 static const int MAX_JOIN_COMBOS = 16;     // 拼接候选上限
 static const int MAX_COMBO_STATES = 256;   // 拼接中间态上限
-// ---- 句子级"词优先"DP（2026-09-25）----
-// 背景：长句在旧实现里只有"整串词"与"两段切分"两条词路径，实际全落到逐字拼接，
-//       于是 名(26255)+天 > 明天(词) 、进(25668)+天 > 今天(词)，空格上屏就是错的。
-// 段分 = 词频 + 字频和/W_CF_DEN + WORD_BONUS（仅"可信词"）。
-//   · 可信词阈值 WORD_MIN_FREQ：批次源（geonames≤max(20,f/4)、names≤10、admin≤80）与真词
-//     （jieba/THUOCL/自有语料，常用词普遍 ≥100）天然分层；不给碎片词加成，避免
-//     "新西"(20) 借加成压掉真词"信息"(12256)。
-//   · 字频和/10 仅作同音词间裁决（三点 67227 vs 三店 45959 → 三点），不主导致排序。
-//   · 数值来自真实词库扫描的参数扫描（CF 0.1 / T 100 / B 250000 落在 7/7 通过平台中部）。
-static const int WORD_BONUS = 250000;      // 可信词段加成（每段）
+// Sentence beam: log word frequencies and an offline character-transition prior.
+// Bounds limit segment length, alternatives and live states per input position.
+// This small bootstrap model is not a market-level language model.
 static const int WORD_MIN_FREQ = 100;      // 可信词频下限
-static const int W_CF_DEN = 10;            // 字频和衰减分母
-static const int DP_MAX_SPAN = 4;          // 词段最大音节数（覆盖 2~4 音节常用词）
-static const int DP_WORDS_PER_SPAN = 6;    // 单跨度取前 N 个词
+static const int DP_MAX_SPAN = 8;          // Bound longer terms without an unbounded search.
+static const int DP_WORDS_PER_SPAN = 10;
 static const int DP_BEAM = 24;             // 每位置保留状态数
-static const int DP_CHARS_PER_SYL = 3;     // 单字段每音节取前 N 字
+static const int DP_CHARS_PER_SYL = 12;    // Keep common alternatives reachable.
 static const int DP_MAX_OUT = 16;          // DP 输出候选上限
 // 前缀单字/短词（连打分步选择）：首音节单字按字频取前 N；前两音节短词按词频取前 M
 static const int PREFIX_CHARS = 3;
 static const int PREFIX_WORDS = 2;
-// 同一分词签名（如 "2,1,1"）最多输出几个字符变体：防同切分刷屏挤掉前缀单字
-static const int DP_SEG_VARIANTS = 2;
+// 同一分词签名最多保留变体数：既保留同切分同音词竞争，又避免单一种切分刷屏
+static const int DP_SEG_VARIANTS = 6;
 static const uint32_t BIN_VERSION = 2;     // 期望的数据文件版本
 
 struct WPair { const wchar_t* hz; int lenHz; int freq; };
@@ -91,7 +85,16 @@ struct UserWordEnt {
     std::wstring hz;
     int freq = 1;
     double lastUsed = 0.0;
+    double strongLast = 0.0;
 };
+static bool PreferUserWord(const UserWordEnt& a, const UserWordEnt& b) {
+    // Deliberate corrections outrank repetitions of the old default. Only a
+    // deliberate selection refreshes this clock; ordinary accepts cannot do so.
+    if ((a.strongLast > 0) != (b.strongLast > 0)) return a.strongLast > 0;
+    if (a.strongLast != b.strongLast) return a.strongLast > b.strongLast;
+    if (a.freq != b.freq) return a.freq > b.freq;
+    return a.lastUsed > b.lastUsed;
+}
 typedef std::unordered_map<std::string, std::vector<UserWordEnt>> UserWordsMap;
 
 // ---- 动态用户二元搭配自学习数据结构（第三阶段）----
@@ -100,6 +103,7 @@ struct UserBigramEnt {
     std::wstring rightHz;
     int freq = 1;
     double lastUsed = 0.0;
+    double strongLast = 0.0;
 };
 typedef std::unordered_map<std::string, std::vector<UserBigramEnt>> UserBigramsMap;
 
@@ -131,20 +135,30 @@ struct Lexicon::Impl {
     std::vector<uint16_t> bigramArena;
     std::unordered_map<std::string, int> bigramScores;
 
+    struct AbbreviatedWord { std::string pinyin; const wchar_t* text; int length; int frequency; };
+    std::unordered_map<std::string,std::vector<AbbreviatedWord>> abbreviations;
+    std::unordered_map<std::string,std::vector<AbbreviatedWord>> mixedBuckets;
+    std::unordered_map<std::string,std::vector<AbbreviatedWord>> sylInitBuckets; // "syl0\x01init1" -> top words
+    struct AbbreviatedSingle {std::string pinyin;wchar_t text;int frequency;};
+    std::unordered_map<char,std::vector<AbbreviatedSingle>> initialSingles;
+    mutable std::unordered_map<std::string,std::vector<AbbreviatedCand>> abbreviationCache;
+    void BuildAbbreviations();
+
     struct HotEnt { const wchar_t* hz; int lenHz; int freq; };
     std::vector<wchar_t> hotArena;
     std::unordered_map<std::string, std::vector<HotEnt>> hotMap;
+    struct CachedWords { std::vector<WPair> entries; int capacity; };
+    mutable std::unordered_map<std::string, CachedWords> wordLookupCache;
 
     // ---- 用户自定义与记忆词库 ----
     UserWordsMap userWords;
     std::string userWordsPath;
-    std::string userJournalPath;
-    int pendingUserWords = 0;
+    memory::Store wordMemory{2};
 
     // ---- 动态用户二元搭配自学习（第三阶段）----
     UserBigramsMap userBigrams;
     std::string userBigramsPath;
-    int pendingUserBigrams = 0;
+    memory::Store bigramMemory{3, 2000};
 
     // ---- 校验状态 ----
     bool ok = false;
@@ -262,6 +276,23 @@ struct Lexicon::Impl {
 
     void CollectWords(const std::string& py, std::vector<WPair>& out, int cap) const
     {
+        if (!ok || py.empty() || cap <= (int)out.size()) return;
+        const int needed = cap - (int)out.size();
+        auto cached = wordLookupCache.find(py);
+        if (cached == wordLookupCache.end() || cached->second.capacity < needed) {
+            CachedWords value; value.capacity = (std::max)(32, needed);
+            CollectWordsUncached(py, value.entries, value.capacity);
+            // Only immutable mmap records are cached. Bound memory, and clear
+            // with the mapping so no pointer outlives its lexicon version.
+            if (wordLookupCache.size() >= 4096) wordLookupCache.clear();
+            cached = wordLookupCache.insert_or_assign(py, std::move(value)).first;
+        }
+        const auto& entries = cached->second.entries;
+        const size_t count = (std::min)(entries.size(), (size_t)needed);
+        out.insert(out.end(), entries.begin(), entries.begin() + count);
+    }
+    void CollectWordsUncached(const std::string& py, std::vector<WPair>& out, int cap) const
+    {
         if (!ok || py.empty() || nWords == 0) return;
         std::unordered_map<std::string, std::vector<HotEnt>>::const_iterator it = hotMap.find(py);
         if (it != hotMap.end()) {
@@ -367,6 +398,12 @@ struct Lexicon::Impl {
             if (it != sylId.end()) sIds[k] = it->second;
         }
 
+        // Shannon-optimal log-probability DP scale: every word segment (1-char or multi-char)
+        // pays the same uniform boundary cost (-162000), eliminating artificial +70k bias toward
+        // rare 2-char literary homophones over common 1-char combinations. Cross-word pairs
+        // without bigram evidence receive 0 (neutral), never the -18000 missing-char penalty.
+        static constexpr long long kBoundaryCost = 172000LL;
+        static constexpr long long kSylNorm = 85000LL;
         for (int i = 0; i < n; ++i) {
             if (st[i].empty()) continue;
             // 词段
@@ -377,20 +414,35 @@ struct Lexicon::Impl {
                 CollectWords(span, ws, DP_WORDS_PER_SPAN);
                 for (size_t w = 0; w < ws.size(); ++w) {
                     if (ws[w].lenHz != ln) continue;
-                    long long cs = 0;
-                    for (int k = 0; k < ln; ++k) cs += CharFreqOfId(sIds[i + k], ws[w].hz[k]);
-                    long long add = cs / W_CF_DEN + (long long)ws[w].freq +
-                                    (ws[w].freq >= WORD_MIN_FREQ ? (long long)WORD_BONUS : 0);
+                    // Floor words (freq <= 5, mostly long-tail/rare nouns) get slightly damped score
+                    // so they never hijack high-frequency common phrases.
+                    double wf = (double)ws[w].freq;
+                    long long wordLog = (ws[w].freq <= 5)
+                        ? (long long)(std::log1p(wf) * 6000.0)
+                        : (long long)(std::log1p(wf) * 10000.0);
+                    long long inside = 0;
+                    for (int k = 1; k < ws[w].lenHz; ++k) {
+                        int tr = language::Transition(ws[w].hz[k - 1], ws[w].hz[k]);
+                        if (tr > 0) inside += tr / 8;
+                    }
+                    long long add = wordLog + (long long)ln * kSylNorm - kBoundaryCost + inside;
                     char segTag[8];
                     sprintf_s(segTag, "%d,", ln);
                     for (size_t p = 0; p < st[i].size(); ++p) {
                         DpNode nd = st[i][p];
                         long long curAdd = add;
+                        if (!nd.text.empty()) {
+                            int tr = language::Transition(nd.text.back(), ws[w].hz[0]);
+                            if (tr > 0) curAdd += tr / 6;
+                            const uint8_t prevPos = language::CharFlags(nd.text.back());
+                            const uint8_t curPos = language::CharFlags(ws[w].hz[0]);
+                            if ((prevPos & language::kPosAdv) && (curPos & language::kPosVerb)) curAdd += 4000LL;
+                        }
                         if (!nd.lastSpan.empty()) {
                             std::unordered_map<std::string, int>::const_iterator bgit =
                                 bigramScores.find(nd.lastSpan + "\x01" + span);
                             if (bgit != bigramScores.end()) {
-                                curAdd += (long long)bgit->second * 1000LL; // 二元转移加成
+                                curAdd += (long long)bgit->second * 1000LL;
                             }
                         }
                         nd.score += curAdd;
@@ -402,18 +454,37 @@ struct Lexicon::Impl {
                     }
                 }
             }
-            // 单字段（字频和/衰减；不带词加成）
+            // 单字段：使用与词段同量纲的对数概率 + 词性/句尾语法先验
             std::unordered_map<std::string, uint16_t>::const_iterator it = sylId.find(syls[i]);
             if (it != sylId.end()) {
                 int c = 0;
                 int j = CharLowerBound(it->second);
+                const bool atEos = (i + 1 == n);
                 for (; j < (int)chars.size() && chars[j].syl == it->second; ++j) {
+                    const wchar_t ch = (wchar_t)chars[j].ch;
+                    const uint8_t curPos = language::CharFlags(ch);
+                    long long posBias = 0;
+                    if (atEos) {
+                        if (curPos & language::kPosEos) posBias += 15000LL;
+                        if (curPos & language::kPosPrep) posBias -= 18000LL;
+                        if (curPos & language::kPosAdv) posBias -= 10000LL;
+                    }
+                    long long charLog = (long long)(std::log1p((double)chars[j].freq) * 10000.0) + kSylNorm - kBoundaryCost + posBias;
                     for (size_t p = 0; p < st[i].size(); ++p) {
                         DpNode nd = st[i][p];
-                        nd.score += (long long)chars[j].freq / W_CF_DEN;
-                        nd.text += (wchar_t)chars[j].ch;
+                        long long curAdd = charLog;
+                        if (!nd.text.empty()) {
+                            const wchar_t prevCh = nd.text.back();
+                            int tr = language::Transition(prevCh, ch);
+                            if (tr > 0) curAdd += tr / 6;
+                            const uint8_t prevPos = language::CharFlags(prevCh);
+                            if ((prevPos & language::kPosAdv) && (curPos & language::kPosVerb)) curAdd += 4000LL;
+                            if (ch == L'的' && (prevPos & (language::kPosAdj | language::kPosPron | language::kPosNoun))) curAdd += 8000LL;
+                        }
+                        nd.score += curAdd;
+                        nd.text += ch;
                         nd.seg += "1,";
-                        nd.lastSpan.clear(); // 单字断开连续词跨度
+                        nd.lastSpan.clear();
                         st[i + 1].push_back(nd);
                     }
                     if (++c >= DP_CHARS_PER_SYL) break;
@@ -426,11 +497,8 @@ struct Lexicon::Impl {
         std::stable_sort(fin.begin(), fin.end(), [](const DpNode& a, const DpNode& b) {
             return a.score > b.score;
         });
-        // 同一分词签名最多 DP_SEG_VARIANTS 个变体：否则"我们+错字"这类同切分变体会刷屏，
-        // 把前缀单字/短词候选（我们/我）挤到第 2 页去（2026-09-25 P0 实测）
         std::vector<std::pair<std::string, int> > segUsed;
         for (size_t i = 0; i < fin.size() && (int)out.size() < maxOut; ++i) {
-            if (fin[i].nWords <= 0) continue;
             bool dup = false;
             for (size_t k = 0; k < out.size(); ++k)
                 if (out[k].text == fin[i].text) { dup = true; break; }
@@ -497,6 +565,7 @@ struct Lexicon::Impl {
 
     void UnmapAll()
     {
+        wordLookupCache.clear();
         if (base) { UnmapViewOfFile(base); base = nullptr; }
         if (hMap) { CloseHandle(hMap); hMap = nullptr; }
         if (hFile != INVALID_HANDLE_VALUE) { CloseHandle(hFile); hFile = INVALID_HANDLE_VALUE; }
@@ -575,8 +644,12 @@ struct Lexicon::Impl {
     bool ValidateRef(const std::string& refPath)
     {
         wchar_t wp[MAX_PATH] = { 0 };
-        if (refPath.size() >= MAX_PATH) { Fail("自校验失败：参照表路径过长"); return false; }
-        for (size_t i = 0; i < refPath.size(); ++i) wp[i] = (wchar_t)(unsigned char)refPath[i];
+        if (refPath.size() >= MAX_PATH * 3) { Fail("自校验失败：参照表路径过长"); return false; }
+        // 路径按 UTF-8 解码（安装目录可能含中文），非法 UTF-8 时回退系统 ANSI 代码页
+        int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, refPath.c_str(), (int)refPath.size(), wp, MAX_PATH - 1);
+        if (wlen <= 0) wlen = MultiByteToWideChar(CP_ACP, 0, refPath.c_str(), (int)refPath.size(), wp, MAX_PATH - 1);
+        if (wlen <= 0 || wlen >= MAX_PATH) { Fail("自校验失败：参照表路径无效"); return false; }
+        wp[wlen] = L'\0';
         HANDLE h = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) { Fail("自校验失败：参照表缺失"); return false; }
@@ -672,6 +745,7 @@ bool Lexicon::Impl::Load(const std::string& p)
     failReason.clear();
     sylName.clear(); sylId.clear(); chars.clear(); bigrams.clear();
     bigramArena.clear(); hotArena.clear(); hotMap.clear(); bigramScores.clear();
+    abbreviations.clear();mixedBuckets.clear();sylInitBuckets.clear();initialSingles.clear();abbreviationCache.clear();
     nWords = nChars = nBigrams = nSyl = nHotG = nSamples = 0;
     words = wordsEnd = samples = hot = nullptr;
     binVersion = crcStored = crcCalc = 0;
@@ -683,8 +757,13 @@ bool Lexicon::Impl::Load(const std::string& p)
     QueryPerformanceCounter(&t0);
 
     wchar_t wp[MAX_PATH] = { 0 };
-    if (p.size() >= MAX_PATH) { Fail("数据文件路径过长"); return false; }
-    for (size_t i = 0; i < p.size(); ++i) wp[i] = (wchar_t)(unsigned char)p[i];
+    if (p.size() >= MAX_PATH * 3) { Fail("数据文件路径过长"); return false; }
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p.c_str(), (int)p.size(), wp, MAX_PATH - 1);
+    if (wlen <= 0) {
+        wlen = MultiByteToWideChar(CP_ACP, 0, p.c_str(), (int)p.size(), wp, MAX_PATH - 1);
+    }
+    if (wlen <= 0 || wlen >= MAX_PATH) { Fail("数据文件路径无效"); return false; }
+    wp[wlen] = L'\0';
 
     hFile = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
@@ -777,8 +856,6 @@ bool Lexicon::Impl::Load(const std::string& p)
             else if (ch == L'做') chars[i].freq += 8000;
             else if (ch == L'再') chars[i].freq += 8000;
             else if (ch == L'在') chars[i].freq += 10000;
-            else if (ch == L'得') chars[i].freq += 10000;
-            else if (ch == L'地') chars[i].freq += 10000;
             else if (ch == L'的') chars[i].freq += 15000;
         }
         // 对每个音节内的单字按 freq 降序重新局部排序
@@ -868,6 +945,7 @@ bool Lexicon::Impl::Load(const std::string& p)
         if (!ValidateRef(refPath)) { UnmapAll(); return false; }
     }
 
+    BuildAbbreviations();
     QueryPerformanceCounter(&t1);
     {
         LARGE_INTEGER f;
@@ -879,6 +957,162 @@ bool Lexicon::Impl::Load(const std::string& p)
 }
 
 // ---------------- Lexicon 门面 ----------------
+
+static std::string StandardSpelling(std::string text) {
+    for(size_t i=1;i<text.size();++i)if(text[i]=='v'&&std::strchr("jqxy",text[i-1]))text[i]='u';
+    return text;
+}
+
+void Lexicon::Impl::BuildAbbreviations() {
+    for(const auto& entry:chars){const auto& syllable=sylName[entry.syl];
+        if(!syllable.empty())initialSingles[syllable[0]].push_back({syllable,(wchar_t)entry.ch,entry.freq});}
+    for(auto& entries:initialSingles){auto& singles=entries.second;
+        std::stable_sort(singles.begin(),singles.end(),[](const auto& a,const auto& b){return a.frequency>b.frequency;});
+        if(singles.size()>32)singles.resize(32);}
+    auto add=[](auto& table,const std::string& key,const AbbreviatedWord& value,size_t cap){
+        auto& entries=table[key];
+        auto position=std::lower_bound(entries.begin(),entries.end(),value,[](const auto& a,const auto& b){
+            if(a.frequency!=b.frequency)return a.frequency>b.frequency;
+            if(a.pinyin!=b.pinyin)return a.pinyin<b.pinyin;
+            return std::wstring(a.text,a.length)<std::wstring(b.text,b.length);
+        });
+        if((size_t)(position-entries.begin())<cap){entries.insert(position,value);if(entries.size()>cap)entries.pop_back();}
+    };
+    const unsigned char* cursor=words;std::string pinyin;Rec record;
+    while(cursor<wordsEnd&&Decode(cursor,wordsEnd,&record)) {
+        if(record.nSyl)pinyin=PyOf(record);
+        if(record.lenHz>=2&&record.lenHz<=10&&record.freq>=2) {
+            std::string initials;
+            std::string firstSyl;
+            bool first=true;
+            for(char c:pinyin){
+                if(first&&c!=' '){initials+=c;first=false;}
+                if(c==' ')first=true;
+            }
+            size_t sp=pinyin.find(' ');
+            if(sp!=std::string::npos) firstSyl=StandardSpelling(pinyin.substr(0,sp));
+            if(initials.size()==(size_t)record.lenHz) {
+                AbbreviatedWord value{pinyin,record.hz,record.lenHz,record.freq};
+                add(abbreviations,initials,value,64);
+                add(mixedBuckets,initials.substr(0,2)+char('0'+record.lenHz),value,96);
+                if(!firstSyl.empty()&&initials.size()>=2) {
+                    add(sylInitBuckets,firstSyl+"\x01"+initials[1],value,64);
+                }
+            }
+        }
+        cursor=record.next;
+    }
+}
+
+static std::vector<size_t> MatchMixedWord(const std::string& pinyin,const std::string& input,size_t start) {
+    std::vector<size_t> positions{start};size_t cursor=0;
+    while(cursor<pinyin.size()&&!positions.empty()) {
+        auto end=pinyin.find(' ',cursor);if(end==std::string::npos)end=pinyin.size();
+        const auto syllable=StandardSpelling(pinyin.substr(cursor,end-cursor));std::vector<size_t> next;
+        for(auto position:positions) {
+            if(input.compare(position,syllable.size(),syllable)==0)next.push_back(position+syllable.size());
+            if(position<input.size()&&input[position]==syllable[0])next.push_back(position+1);
+            if(syllable.size()>1&&syllable[1]=='h'&&input.compare(position,2,syllable.substr(0,2))==0)next.push_back(position+2);
+        }
+        std::sort(next.begin(),next.end());next.erase(std::unique(next.begin(),next.end()),next.end());positions.swap(next);cursor=end+1;
+    }
+    return positions;
+}
+std::vector<Lexicon::AbbreviatedCand> Lexicon::LookupAbbreviation(const std::string& raw,int limit) const {
+    std::vector<AbbreviatedCand> result;if(!_impl->ok||raw.size()<2||raw.size()>32||limit<1)return result;
+    for(char c:raw)if(c<'a'||c>'z')return result;
+    const auto input=StandardSpelling(raw);
+    const auto cached=_impl->abbreviationCache.find(input);
+    if(cached!=_impl->abbreviationCache.end()){
+        const auto count=(std::min)(cached->second.size(),(size_t)limit);
+        return {cached->second.begin(),cached->second.begin()+count};
+    }
+    const int requested=limit;limit=64;
+    struct Path{std::wstring text;std::string pinyin;long long score;int segments=0;};
+    std::vector<std::vector<Path>> paths(input.size()+1);paths[0].push_back({L"","",0});
+    std::vector<Path> wholeWords;
+    auto prune=[](std::vector<Path>& states,size_t cap){
+        std::stable_sort(states.begin(),states.end(),[](const auto& a,const auto& b){return a.score>b.score;});
+        std::vector<Path> unique;unique.reserve((std::min)(cap,states.size()));
+        std::unordered_set<std::wstring> seen;
+        for(auto& state:states){if(seen.insert(state.text).second)unique.push_back(std::move(state));if(unique.size()>=cap)break;}
+        states.swap(unique);
+    };
+    static constexpr long long kAbbrBoundaryCost = 162000LL;
+    static constexpr long long kAbbrByteNorm = 60000LL;
+    for(size_t position=0;position<input.size();++position) {
+        auto& states=paths[position];if(states.empty())continue;
+        prune(states,24);
+        std::vector<const Impl::AbbreviatedWord*> options;
+        // 1. Exact pure-initial abbreviation lookup
+        for(size_t length=2;length<=10&&position+length<=input.size();++length){
+            auto it=_impl->abbreviations.find(input.substr(position,length));
+            if(it!=_impl->abbreviations.end())for(const auto& entry:it->second)options.push_back(&entry);
+        }
+        // 2. Targeted syllable-prefix + next-initial lookup (eliminates 20k scan starvation)
+        for(size_t sylLen=2;sylLen<=6&&position+sylLen<input.size();++sylLen) {
+            std::string candSyl=input.substr(position,sylLen);
+            if(_impl->sylId.count(candSyl)) {
+                std::string key=candSyl+"\x01"+input[position+sylLen];
+                auto it=_impl->sylInitBuckets.find(key);
+                if(it!=_impl->sylInitBuckets.end())for(const auto& entry:it->second)options.push_back(&entry);
+            }
+        }
+        // 3. Initial (1 char or zh/ch/sh) followed by next char at position+1 or +2
+        for(size_t initLen=1;initLen<=2&&position+initLen<input.size();++initLen) {
+            if(initLen==2&&input.compare(position,2,"zh")!=0&&input.compare(position,2,"ch")!=0&&input.compare(position,2,"sh")!=0)continue;
+            std::string key2=std::string(1,input[position])+input[position+initLen];
+            for(size_t syllables=2;syllables<=8&&position+syllables<=input.size();++syllables){
+                auto bucket=_impl->mixedBuckets.find(key2+char('0'+syllables));
+                if(bucket!=_impl->mixedBuckets.end())for(const auto& entry:bucket->second)options.push_back(&entry);
+            }
+        }
+        std::sort(options.begin(),options.end(),std::less<const Impl::AbbreviatedWord*>());options.erase(std::unique(options.begin(),options.end()),options.end());
+        for(const auto* option:options) {
+            const auto ends=MatchMixedWord(option->pinyin,input,position);
+            for(auto end:ends)for(const auto& previous:states) {
+                if(end<=position||end>input.size())continue;
+                Path next=previous;next.text.append(option->text,option->length);
+                if(!next.pinyin.empty())next.pinyin+=' ';next.pinyin+=option->pinyin;
+                ++next.segments;
+                long long wf = (option->frequency <= 5)
+                    ? (long long)(std::log1p((double)option->frequency) * 6000.0)
+                    : (long long)(std::log1p((double)option->frequency) * 10000.0);
+                // Score invariant across ASCII length: every consumed ASCII byte adds kAbbrByteNorm,
+                // every word boundary pays -kAbbrBoundaryCost, preferring cohesive words over fragmented initials.
+                next.score += wf + (long long)(end - position) * kAbbrByteNorm - kAbbrBoundaryCost;
+                if(position==0&&end==input.size())wholeWords.push_back(next);
+                auto& dest=paths[end];dest.push_back(std::move(next));
+                if(dest.size()>192)prune(dest,48);
+            }
+        }
+        auto appendSingle=[&](const Impl::AbbreviatedSingle& single,size_t end){for(const auto& previous:states){
+            Path next=previous;next.text+=single.text;if(!next.pinyin.empty())next.pinyin+=' ';next.pinyin+=single.pinyin;++next.segments;
+            long long cf=(long long)(std::log1p((double)single.frequency)*10000.0);
+            // Penalize bare 1-letter initial expansion slightly so full-syllable chunks stay cohesive.
+            long long initPen = (end - position == 1) ? 25000LL : 0LL;
+            next.score += cf + (long long)(end - position) * kAbbrByteNorm - kAbbrBoundaryCost - initPen;
+            auto& destination=paths[end];destination.push_back(std::move(next));if(destination.size()>192)prune(destination,48);
+        }};
+        const auto initial=_impl->initialSingles.find(input[position]);
+        if(initial!=_impl->initialSingles.end())for(size_t s=0;s<initial->second.size()&&s<12;++s)appendSingle(initial->second[s],position+1);
+        for(size_t length=2;length<=6&&position+length<=input.size();++length){
+            auto syllable=_impl->sylId.find(input.substr(position,length));if(syllable==_impl->sylId.end())continue;
+            int count=0;for(int c=_impl->CharLowerBound(syllable->second);c<(int)_impl->chars.size()&&_impl->chars[c].syl==syllable->second&&count<10;++c,++count){
+                const auto& ch=_impl->chars[c];appendSingle({syllable->first,(wchar_t)ch.ch,ch.freq},position+length);
+            }
+        }
+    }
+    auto& complete=paths.back();prune(complete,(size_t)limit);prune(wholeWords,(size_t)limit);
+    // Merge whole dictionary words and multi-segment mixed paths cleanly by score
+    wholeWords.insert(wholeWords.end(),complete.begin(),complete.end());
+    std::stable_sort(wholeWords.begin(),wholeWords.end(),[](const Path& a,const Path& b){return a.score>b.score;});
+    for(const auto& path:wholeWords){bool duplicate=false;for(const auto& prior:result)if(prior.word==path.text){duplicate=true;break;}if(!duplicate)result.push_back({path.text,path.pinyin,path.score,path.segments==1});if((int)result.size()>=limit)break;}
+    if(_impl->abbreviationCache.size()>=1024)_impl->abbreviationCache.clear();
+    _impl->abbreviationCache.emplace(input,result);
+    if(result.size()>(size_t)requested)result.resize(requested);
+    return result;
+}
 
 Lexicon::Lexicon() : _impl(new Impl) {}
 Lexicon::~Lexicon() { _impl->UnmapAll(); delete _impl; }
@@ -1175,23 +1409,12 @@ std::vector<Lexicon::ScoredCand> Lexicon::CandidatesForScored(const std::string&
         }
     }
 
-    // 0b. 用户自造词/记忆词优先（Tier 0 置顶，基准分 5,000,000 + freq * 100,000）
-    UserWordsMap::const_iterator uit = _impl->userWords.find(pinyinSeq);
-    if (uit != _impl->userWords.end()) {
-        std::vector<UserWordEnt> sortedU = uit->second;
-        std::stable_sort(sortedU.begin(), sortedU.end(), [](const UserWordEnt& a,
-                                                             const UserWordEnt& b) {
-            if (a.freq != b.freq) return a.freq > b.freq;
-            return a.lastUsed > b.lastUsed;
-        });
-        for (size_t u = 0; u < sortedU.size(); ++u) {
-            long long uScore = 5000000LL + (long long)sortedU[u].freq * 100000LL;
-            push_uniq(sortedU[u].hz, uScore, 0, -1);
-        }
-    }
+    // 0b. Explicit recent choices beat accumulated default evidence, within the
+    // existing parsing tier. Bounded rank scores avoid unbounded frequency boosts.
+    for (const auto& user : LookupUserWordsScored(pinyinSeq)) push_uniq(user.w,user.score,user.tier,user.sylUsed);
 
-    // 0b. 用户自造词模糊音匹配（如 n<->l, z<->zh 等）：
-    // 若用户打 sha nuan，自造词库里有 sha luan -> 我去你妈的傻卵，仍能以超高分置顶！
+    // 0b. 用户词模糊音匹配（如 n<->l, z<->zh 等）。例如输入 ni hao
+    // 可召回 li hao 的个人词，但必须留在模糊层，不覆盖精确拼音候选。
     if (syls.size() >= 2) {
         for (size_t i = 0; i < syls.size(); ++i) {
             std::vector<std::string> fz;
@@ -1205,14 +1428,10 @@ std::vector<Lexicon::ScoredCand> Lexicon::CandidatesForScored(const std::string&
                 UserWordsMap::const_iterator fait = _impl->userWords.find(altSeq);
                 if (fait != _impl->userWords.end()) {
                     std::vector<UserWordEnt> sortedU = fait->second;
-                    std::stable_sort(sortedU.begin(), sortedU.end(), [](const UserWordEnt& a,
-                                                                         const UserWordEnt& b) {
-                        if (a.freq != b.freq) return a.freq > b.freq;
-                        return a.lastUsed > b.lastUsed;
-                    });
+                    std::stable_sort(sortedU.begin(), sortedU.end(), PreferUserWord);
                     for (size_t u = 0; u < sortedU.size(); ++u) {
-                        long long uScore = 4900000LL + (long long)sortedU[u].freq * 100000LL;
-                        push_uniq(sortedU[u].hz, uScore, 0, -1);
+                        long long uScore = (sortedU[u].strongLast > 0 ? 5900000LL : 4900000LL) - (std::min)(u, size_t(999)) * 1000LL;
+                        push_uniq(sortedU[u].hz, uScore, 3, -1);
                     }
                 }
             }
@@ -1226,7 +1445,8 @@ std::vector<Lexicon::ScoredCand> Lexicon::CandidatesForScored(const std::string&
             UserWordsMap::const_iterator subIt = _impl->userWords.find(subPy);
             if (subIt != _impl->userWords.end()) {
                 for (size_t u = 0; u < subIt->second.size(); ++u) {
-                    long long uScore = 4000000LL + (long long)subIt->second[u].freq * 100000LL;
+                    long long uScore = (subIt->second[u].strongLast > 0 ? 4500000LL : 4000000LL)
+                        + (std::min)(100, subIt->second[u].freq) * 1000LL;
                     push_uniq(subIt->second[u].hz, uScore, 1, k); // Tier 1, sylUsed = k
                 }
             }
@@ -1243,12 +1463,13 @@ std::vector<Lexicon::ScoredCand> Lexicon::CandidatesForScored(const std::string&
         std::vector<Lexicon::Impl::DpResult> dpOut;
         _impl->WordFirstDp(syls, DP_MAX_OUT, dpOut);
         if (!dpOut.empty()) {
-            // 最优整句：给予顶格分数，稳居整句首选（Tier 1 置顶）
-            push_uniq(dpOut[0].text, dpOut[0].score + 5000000LL, 1, -1);
+            auto dpRankScore = [](long long rawScore, long long baseAnchor) {
+                long long clamped = (std::max)(-250000LL, (std::min)(250000LL, rawScore / 2));
+                return baseAnchor + clamped;
+            };
+            push_uniq(dpOut[0].text, dpRankScore(dpOut[0].score, 4650000LL), 1, -1);
 
             // 从最优整句的切分签名 seg（如 "2,1,2,"）提取天然词边界前缀（由长到短）
-            // 例如 "gan jve hen la ji" 切分为 2(感觉), 1(很), 2(垃圾)
-            // 累计音节: 2 -> "感觉", 3 -> "感觉很"
             std::vector<int> segLens;
             size_t p = 0;
             while (p < dpOut[0].seg.size()) {
@@ -1274,13 +1495,12 @@ std::vector<Lexicon::ScoredCand> Lexicon::CandidatesForScored(const std::string&
                 }
             }
 
-            // 按前缀长度由长到短排序（对齐微软拼音：第2项是长前缀短语如"感觉很"，第3项是核心前缀词如"感觉"）
             std::stable_sort(prefixes.begin(), prefixes.end(), [](const PrefixCand& a, const PrefixCand& b) {
                 return a.sylUsed > b.sylUsed;
             });
 
             for (size_t k = 0; k < prefixes.size(); ++k) {
-                long long pScore = 4000000LL + (long long)prefixes[k].sylUsed * 100000LL;
+                long long pScore = 4000000LL + (long long)(std::min)(prefixes[k].sylUsed, 15) * 20000LL;
                 push_uniq(prefixes[k].text, pScore, 1, prefixes[k].sylUsed);
             }
 
@@ -1326,9 +1546,13 @@ std::vector<Lexicon::ScoredCand> Lexicon::CandidatesForScored(const std::string&
                 }
             }
 
-            // 其余整句同音替换变体放入 Tier 2，不挤占第 1 页的前缀词与单字
+            // Keep a small set of complete sentence alternatives reachable before
+            // single-character prefixes. Previously even the second full sentence
+            // could sit behind dozens of characters at the end of the input.
             for (size_t i = 1; i < dpOut.size(); ++i) {
-                push_uniq(dpOut[i].text, dpOut[i].score, 2, -1);
+                const long long delta = dpOut[i].score - dpOut[0].score; // <= 0
+                const long long sc = (i < 4) ? (dpRankScore(dpOut[0].score, 4650000LL) + delta) : (3500000LL + delta);
+                push_uniq(dpOut[i].text, sc, i < 4 ? 1 : 2, -1);
             }
         }
     }
@@ -1395,7 +1619,7 @@ std::vector<Lexicon::ScoredCand> Lexicon::CandidatesForScored(const std::string&
         if (it != _impl->sylId.end()) {
             int i = _impl->CharLowerBound(it->second);
             for (; i < (int)_impl->chars.size() && _impl->chars[i].syl == it->second; ++i) {
-                push_uniq(std::wstring(1, (wchar_t)_impl->chars[i].ch), 3000000LL + (long long)_impl->chars[i].freq, 2);
+                push_uniq(std::wstring(1, (wchar_t)_impl->chars[i].ch), 3000000LL + (long long)_impl->chars[i].freq, 0);
                 if (++added >= MAX_CHARS_PER_SYL) break;
             }
         }
@@ -1440,6 +1664,8 @@ std::vector<std::wstring> Lexicon::NextWords(const std::vector<std::string>& pre
     if (ubit != _impl->userBigrams.end()) {
         std::vector<UserBigramEnt> sortedUb = ubit->second;
         std::stable_sort(sortedUb.begin(), sortedUb.end(), [](const UserBigramEnt& a, const UserBigramEnt& b) {
+            if ((a.strongLast > 0) != (b.strongLast > 0)) return a.strongLast > 0;
+            if (a.strongLast != b.strongLast) return a.strongLast > b.strongLast;
             if (a.freq != b.freq) return a.freq > b.freq;
             return a.lastUsed > b.lastUsed;
         });
@@ -1617,13 +1843,22 @@ std::vector<std::wstring> CollectCandidatesEx(Engine& engine, const Lexicon& lex
         }
     }
 
-    // 跨解析排序（2026-09-25 拍板）：**保持层级**（整串词 > 分词组合 > 单字/拼接），
-    // 仅在层内排序：同代价解析（精确切分，如 fang|an 与 fan|gan）按"分数 / (1 + 0.6×解析名次)"竞争；
-    // 高代价解析（音近模糊，如 chang→shang）整体降 3 级，不得压过精确解析的候选。
+    // 无损拼音切分按词频与学习记忆竞争；改字/模糊解析整体降低层级。
+    // 解析成本还包含音节数与学习奖励，不能用它判定输入是否被纠正。
     std::vector<NCand> r = engine.Correct(raw, 24);   // 多路 N-best：跨解析排序 + 混拼组合需要更大的候选池
-    int bestCost = r.empty() ? 0 : r[0].cost;
     struct Cand { std::wstring w; long long adj; int tier; std::string py; std::string remain; };
     std::vector<Cand> all;
+    const bool fullSpelling=std::any_of(r.begin(),r.end(),[](const NCand& c){return c.faithful&&c.kind==0;});
+    std::unordered_set<std::string> abbreviatedReadings;
+    if(!fullSpelling&&raw.size()>=3)for(const auto& match:lex.LookupAbbreviation(raw,64)) {
+        // A dictionary phrase is stronger evidence than freely joining unrelated
+        // abbreviated words. Retain both, with the latter among sentence choices.
+        Cand c;c.w=match.word;c.py=match.pinyin;c.adj=5000000LL+match.score;c.tier=match.dictionaryWord?0:1;all.push_back(std::move(c));
+        if(abbreviatedReadings.insert(match.pinyin).second)for(const auto& user:lex.LookupUserWordsScored(match.pinyin)){
+            Cand learned;learned.w=user.w;learned.py=match.pinyin;learned.adj=user.score;learned.tier=user.tier;all.push_back(std::move(learned));
+        }
+    }
+    const bool hasAbbreviations=!abbreviatedReadings.empty();
 
     // 简拼与单字母用户记忆/黄金词直通（对齐微软拼音即时置顶体验）
     if (!raw.empty() && raw.size() <= 10) {
@@ -1685,23 +1920,24 @@ std::vector<std::wstring> CollectCandidatesEx(Engine& engine, const Lexicon& lex
         }
     }
     for (size_t i = 0; i < r.size(); ++i) {
-        if (all.size() >= (size_t)maxCand * 2 && i >= 2) break;
-        bool runDp = (i == 0) || (maxCand > 7 && i < 8);
+        // Asking for one visible page must not select a different best parse
+        // from asking for multiple pages. The search budget is per parse.
+        // Dictionary-guided mixed spelling already supplies a complete beam.
+        // Avoid repeating sentence DP over seven arbitrary syllable expansions.
+        bool runDp = i == 0 || (i < 4 && !hasAbbreviations && r[i].cost <= r[0].cost + 4);
         std::vector<Lexicon::ScoredCand> cs = lex.CandidatesForScored(r[i].pinyin, runDp);
-        // 检查 r[i] 是否为无损精确切分（非编辑距离删减字符，剥离隔音单引号）
-        size_t pyLen = 0;
-        for (char c : r[i].pinyin) if (c != ' ') ++pyLen;
-        size_t rawAlphaLen = 0;
-        for (char c : raw) if (c != '\'') ++rawAlphaLen;
-        bool perfectLen = (pyLen == rawAlphaLen) || (r[i].kind == 1); // 简拼允许缩写
-
-        bool exactParse = (i == 0) || (perfectLen && (r[i].cost <= bestCost));
+        // 解析是否忠实于输入由引擎提供，不能用长度或学习后的 cost 推断。
+        bool exactParse = r[i].faithful;
         double pen = exactParse ? (1.0 + 0.6 * (double)i) : 1.0;
         int tierBase = exactParse ? 0 : 3;
         for (size_t k = 0; k < cs.size(); ++k) {
             Cand c;
             c.w = cs[k].w;
-            c.adj = (long long)((double)cs[k].score / pen);
+            // For complete sentence alternatives, compare language evidence
+            // rather than dividing away most of every later faithful parse.
+            c.adj = exactParse&&cs[k].tier==1&&cs[k].sylUsed<0
+                ?cs[k].score-(long long)(std::max)(0, r[i].cost - r[0].cost)*15000LL-(long long)i*1500LL
+                :(long long)((double)cs[k].score / pen);
             c.tier = cs[k].tier + tierBase;
             if (cs[k].sylUsed > 0) {                  // 前缀候选：只吃前 sylUsed 个音节
                 c.py = SylJoin(r[i].pinyin, 0, cs[k].sylUsed);
@@ -1710,7 +1946,7 @@ std::vector<std::wstring> CollectCandidatesEx(Engine& engine, const Lexicon& lex
                 c.py = r[i].pinyin;
             }
             all.push_back(c);
-            if ((int)all.size() >= maxCand * 12) break;   // 单解析候选上限（防止单字解析灌满；不阻断后续解析）
+            if (k + 1 >= 105) break; // 每解析固定预算；可见页数不能改变候选排序
         }
     }
     // 动态时间/日期短语（rq/sj/xq/date/time/week）
@@ -1745,22 +1981,15 @@ std::vector<std::wstring> CollectCandidatesEx(Engine& engine, const Lexicon& lex
         all.push_back(c);
     }
 
-    // 跨输入词上下文二元转移强化（Context-Aware Bigram Reranking）：
-    // 若上文存在刚刚上屏的拼音（如 "wo men" / "gan xie"），
-    // 且当前候选的拼音与上文形成高频二元搭配（如 "yi qi" / "zhi chi"），
-    // 跨输入词上下文二元转移强化（Context-Aware Bigram Reranking）：
-    // 若上文存在刚刚上屏的拼音（如 "wo men" / "gan xie"），
-    // 且当前候选的拼音与上文形成高频二元搭配（如 "yi qi" / "zhi chi"），
-    // 赋予显著的上下文亲和力加成，并提升至 Tier 0，确保连贯置顶！
+    // 上下文只在原有候选层内有限加分，不把模糊词或前缀强推为精确整词。
     // 【重要约束】：当 raw 为单字母输入时（raw.size() == 1），用户的绝对诉求是单字母声母首选（如按 l 必须出"了"），
     // 此时二元搭配绝不能篡夺第 0 位的单字母声母首选位置！
     if (!prevContext.empty() && raw.size() >= 2) {
         for (size_t i = 0; i < all.size(); ++i) {
-            if (all[i].py.empty()) continue;
+            if (all[i].py.empty() || all[i].tier >= 3) continue;
             int bg = lex.BigramScore(prevContext, all[i].py);
             if (bg > 0) {
-                all[i].adj += 2000000LL + (long long)bg * 1000LL;
-                all[i].tier = 0;
+                all[i].adj += (std::min)(200000LL, (long long)bg * 1000LL);
             }
         }
     }
@@ -1811,7 +2040,8 @@ std::vector<std::wstring> CollectCandidatesEx(Engine& engine, const Lexicon& lex
                 if (c == 'v') rawNorm += 'u';
                 else rawNorm += c;
             }
-            if (stripped == rawNorm || r[0].kind == 1) {
+            const bool pureInitials = low.find_first_of("aeiouv") == std::string::npos;
+            if ((stripped == rawNorm && r[0].kind == 0) || (pureInitials && raw.size() <= 3 && r[0].kind == 1)) {
                 isExactChinesePinyin = true;
             }
         }
@@ -1827,7 +2057,9 @@ std::vector<std::wstring> CollectCandidatesEx(Engine& engine, const Lexicon& lex
                 // 第 1 位保留核心中文高频词（空格直接上屏中文），第 2~3 位插入对应英文候选（数字键 2/3 上屏英文）！
                 std::vector<EnglishCand> ec = GetEnglishCandidates(raw, true);
                 if (!ec.empty()) {
-                    size_t insertPos = 1;
+                    // A valid parse need not yield a Chinese candidate (e.g. "ra").
+                    // begin()+1 on an empty vector is invalid and corrupts the host heap.
+                    size_t insertPos = all.empty() ? 0 : 1;
                     for (size_t e = 0; e < ec.size() && e < 2; ++e) {
                         Cand c;
                         c.w = ec[e].word;
@@ -1927,283 +2159,96 @@ static std::wstring U82W(const std::string& u)
     return w;
 }
 
-static std::vector<std::string> ListUserJournals(const std::string& path)
+static std::string NormalizeUserPinyin(const std::string& value)
 {
-    std::vector<std::string> v;
-    std::string dir = ".";
-    std::string base = path;
-    size_t p = path.find_last_of("\\/");
-    if (p != std::string::npos) { dir = path.substr(0, p); base = path.substr(p + 1); }
-#ifdef _WIN32
-    std::string pat = dir + "\\" + base + ".*.journal";
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pat.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return v;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            v.push_back(dir + "\\" + std::string(fd.cFileName));
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
-#else
-    (void)base;
-#endif
-    return v;
-}
-
-static bool ReadUserWordsTsv(const std::string& path, UserWordsMap& m)
-{
-    std::ifstream f(path.c_str());
-    if (!f) return false;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        size_t a = line.find('\t');
-        if (a == std::string::npos) continue;
-        size_t b = line.find('\t', a + 1);
-        std::string py = line.substr(0, a);
-        std::string hzU8;
-        int freq = 1;
-        double lastUsed = 0.0;
-        if (b == std::string::npos) {
-            hzU8 = line.substr(a + 1);
-        } else {
-            hzU8 = line.substr(a + 1, b - a - 1);
-            size_t c = line.find('\t', b + 1);
-            if (c == std::string::npos) {
-                freq = std::atoi(line.substr(b + 1).c_str());
-            } else {
-                freq = std::atoi(line.substr(b + 1, c - b - 1).c_str());
-                lastUsed = std::atof(line.substr(c + 1).c_str());
-            }
-        }
-        std::wstring hz = U82W(hzU8);
-        if (py.empty() || hz.empty()) continue;
-        if (freq <= 0) freq = 1;
-        std::vector<UserWordEnt>& vec = m[py];
-        bool found = false;
-        for (size_t i = 0; i < vec.size(); ++i) {
-            if (vec[i].hz == hz) {
-                if (freq > vec[i].freq) vec[i].freq = freq;
-                if (lastUsed > vec[i].lastUsed) vec[i].lastUsed = lastUsed;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            UserWordEnt ent;
-            ent.hz = hz;
-            ent.freq = freq;
-            ent.lastUsed = lastUsed;
-            vec.push_back(ent);
-        }
+    std::string out;
+    for (char c : value) {
+        if (c == ' ' || c == '\t') { if (!out.empty() && out.back() != ' ') out += ' '; }
+        else out += c;
     }
-    return true;
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
 }
-
-static bool WriteUserWordsTsvAtomic(const std::string& path, const UserWordsMap& m)
+static void UpdateUserWord(UserWordsMap& words, const std::string& key, const std::wstring& text,
+                           const memory::Row* row)
 {
-    std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp.c_str(), std::ios::trunc);
-        if (!f) return false;
-        for (UserWordsMap::const_iterator it = m.begin(); it != m.end(); ++it) {
-            for (size_t i = 0; i < it->second.size(); ++i) {
-                f << it->first << "\t" << W2U8(it->second[i].hz) << "\t"
-                  << it->second[i].freq << "\t" << it->second[i].lastUsed << "\n";
-            }
-        }
-        f.flush();
-        if (!f) return false;
+    auto& entries = words[key];
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const UserWordEnt& e) { return e.hz == text; }), entries.end());
+    if (row && row->Count() > 0) entries.push_back({ text, (std::min)(100, row->Count()), row->last, row->strong ? row->strongLast : 0 });
+    if (entries.empty()) words.erase(key);
+}
+static void ImportUserWords(const memory::Store& store, UserWordsMap& words)
+{
+    words.clear();
+    for (const auto& pair : store.Rows()) {
+        const auto fields = memory::Split(pair.first);
+        if (fields.size() != 2 || pair.second.Count() <= 0) continue;
+        const auto text = U82W(fields[1]); if (text.empty()) continue;
+        UpdateUserWord(words, fields[0], text, &pair.second);
+        // New complete words have one canonical persisted record. Abbreviations
+        // are indexes reconstructed in memory rather than extra learned events.
+        const auto initials = ExtractInitials(fields[0]);
+        const auto full = ExtractFullInitials(fields[0]);
+        if (initials != fields[0] && initials.find(' ') != std::string::npos)
+            UpdateUserWord(words, initials, text, &pair.second);
+        if (full != fields[0] && full != initials && full.find(' ') != std::string::npos)
+            UpdateUserWord(words, full, text, &pair.second);
     }
-#ifdef _WIN32
-    return MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    std::remove(path.c_str());
-    return std::rename(tmp.c_str(), path.c_str()) == 0;
-#endif
 }
-
-static void AppendUserJournal(const std::string& jPath, const std::string& py, const std::wstring& hz)
+static memory::Receipt RecordUserWord(memory::Store& store, UserWordsMap& words, const std::string& pinyin,
+                           const std::wstring& text, bool explicitSelection, int delta)
 {
-    if (jPath.empty() || py.empty() || hz.empty()) return;
-    std::ofstream f(jPath.c_str(), std::ios::app);
-    if (!f) return;
-    f << py << "\t" << W2U8(hz) << "\n";
-    f.flush();
-}
-
-static int ReplayUserJournal(const std::string& jf, UserWordsMap& m, double now)
-{
-    std::ifstream f(jf.c_str());
-    if (!f) return 0;
-    int n = 0;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty()) continue;
-        size_t a = line.find('\t');
-        if (a == std::string::npos) continue;
-        std::string py = line.substr(0, a);
-        std::wstring hz = U82W(line.substr(a + 1));
-        if (py.empty() || hz.empty()) continue;
-        std::vector<UserWordEnt>& vec = m[py];
-        bool found = false;
-        for (size_t i = 0; i < vec.size(); ++i) {
-            if (vec[i].hz == hz) {
-                if (vec[i].freq < 100) vec[i].freq += 1;
-                vec[i].lastUsed = now;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            UserWordEnt ent;
-            ent.hz = hz;
-            ent.freq = 1;
-            ent.lastUsed = now;
-            vec.push_back(ent);
-        }
-        ++n;
+    const auto key = NormalizeUserPinyin(pinyin);
+    if (text.empty()) return {};
+    if (delta < 0) {
+        if (store.Record({ key, W2U8(text) }, explicitSelection, delta)) ImportUserWords(store, words);
+        return {};
     }
-    return n;
+    auto receipt = store.RecordWithReceipt({ key, W2U8(text) }, explicitSelection);
+    if (!receipt.Valid()) return {};
+    const auto* row = store.Find({ key, W2U8(text) });
+    UpdateUserWord(words, key, text, row);
+    const auto initials = ExtractInitials(key), full = ExtractFullInitials(key);
+    if (initials != key && initials.find(' ') != std::string::npos) UpdateUserWord(words, initials, text, row);
+    if (full != key && full != initials && full.find(' ') != std::string::npos) UpdateUserWord(words, full, text, row);
+    return receipt;
 }
-
 bool Lexicon::LoadUserWords(const std::string& path)
 {
-    if (!_impl || path.empty()) return false;
-    _impl->userWordsPath = path;
-#ifdef _WIN32
-    _impl->userJournalPath = path + "." + std::to_string((unsigned long)GetCurrentProcessId()) + ".journal";
-#else
-    _impl->userJournalPath = path + ".journal";
-#endif
-    _impl->userWords.clear();
-    bool hadFile = ReadUserWordsTsv(path, _impl->userWords);
-    std::vector<std::string> js = ListUserJournals(path);
-    int replayed = 0;
-    double now = (double)time(nullptr);
-    for (size_t i = 0; i < js.size(); ++i) replayed += ReplayUserJournal(js[i], _impl->userWords, now);
-    if (hadFile || replayed > 0) {
-        if (WriteUserWordsTsvAtomic(path, _impl->userWords)) {
-            for (size_t i = 0; i < js.size(); ++i) {
-#ifdef _WIN32
-                DeleteFileA(js[i].c_str());
-#else
-                std::remove(js[i].c_str());
-#endif
-            }
-        }
-    }
-    _impl->pendingUserWords = 0;
-    return true;
+    if (!_impl || !_impl->wordMemory.Load(path)) return false;
+    _impl->userWordsPath = path; ImportUserWords(_impl->wordMemory, _impl->userWords); return true;
 }
-
 bool Lexicon::SaveUserWords(const std::string& path)
 {
-    if (!_impl || path.empty()) return false;
-#ifdef _WIN32
-    if (_impl->userJournalPath.empty())
-        _impl->userJournalPath = path + "." + std::to_string((unsigned long)GetCurrentProcessId()) + ".journal";
-#endif
-    double now = (double)time(nullptr);
-    UserWordsMap disk;
-    ReadUserWordsTsv(path, disk);
-    std::vector<std::string> js = ListUserJournals(path);
-    for (size_t i = 0; i < js.size(); ++i) {
-        if (js[i] == _impl->userJournalPath) continue; // 自己的增量已在内存
-        ReplayUserJournal(js[i], _impl->userWords, now);
-    }
-    for (UserWordsMap::const_iterator it = disk.begin(); it != disk.end(); ++it) {
-        std::vector<UserWordEnt>& vec = _impl->userWords[it->first];
-        for (size_t d = 0; d < it->second.size(); ++d) {
-            bool found = false;
-            for (size_t m = 0; m < vec.size(); ++m) {
-                if (vec[m].hz == it->second[d].hz) {
-                    if (it->second[d].freq > vec[m].freq) vec[m].freq = it->second[d].freq;
-                    if (it->second[d].lastUsed > vec[m].lastUsed) vec[m].lastUsed = it->second[d].lastUsed;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) vec.push_back(it->second[d]);
-        }
-    }
-    PruneUserWords(60.0, 5000); // 保存前执行老旧低频词衰减与容量保护
-    bool ok = WriteUserWordsTsvAtomic(path, _impl->userWords);
-    if (ok) {
-        for (size_t i = 0; i < js.size(); ++i) {
-#ifdef _WIN32
-            DeleteFileA(js[i].c_str());
-#else
-            std::remove(js[i].c_str());
-#endif
-        }
-        _impl->pendingUserWords = 0;
-    }
-    return ok;
+    if (!_impl || !_impl->wordMemory.Save(path)) return false;
+    _impl->userWordsPath = path; ImportUserWords(_impl->wordMemory, _impl->userWords); return true;
 }
-
-void Lexicon::LearnWord(const std::string& pinyinSeq, const std::wstring& word)
+memory::Store Lexicon::UserWordsMemorySnapshot() const
 {
-    if (!_impl || pinyinSeq.empty() || word.size() < 2) return;
-    std::string normPy;
-    bool inSpace = false;
-    for (size_t i = 0; i < pinyinSeq.size(); ++i) {
-        char c = pinyinSeq[i];
-        if (c == ' ' || c == '\t') {
-            if (!inSpace && !normPy.empty()) { normPy += ' '; inSpace = true; }
-        } else {
-            normPy += c;
-            inSpace = false;
-        }
-    }
-    if (!normPy.empty() && normPy.back() == ' ') normPy.pop_back();
-    if (normPy.empty()) return;
-
-    if (_impl->userJournalPath.empty() && !_impl->userWordsPath.empty()) {
-#ifdef _WIN32
-        _impl->userJournalPath = _impl->userWordsPath + "." + std::to_string((unsigned long)GetCurrentProcessId()) + ".journal";
-#else
-        _impl->userJournalPath = _impl->userWordsPath + ".journal";
-#endif
-    }
-
-    double now = (double)time(nullptr);
-    auto recordOne = [this, &word, now](const std::string& pyKey) {
-        std::vector<UserWordEnt>& vec = _impl->userWords[pyKey];
-        bool found = false;
-        for (size_t i = 0; i < vec.size(); ++i) {
-            if (vec[i].hz == word) {
-                if (vec[i].freq < 100) vec[i].freq += 1;
-                vec[i].lastUsed = now;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            UserWordEnt ent;
-            ent.hz = word;
-            ent.freq = 1;
-            ent.lastUsed = now;
-            vec.push_back(ent);
-        }
-        _impl->pendingUserWords++;
-        AppendUserJournal(_impl->userJournalPath, pyKey, word);
-    };
-
-    // 1. 全拼记录（如 "xiong di men" -> "兄弟们"）
-    recordOne(normPy);
-
-    // 2. 简拼联动：纯首字母缩写联动记录（如 "x d m" -> "兄弟们"）
-    std::string inits = ExtractInitials(normPy);
-    if (!inits.empty() && inits != normPy && inits.find(' ') != std::string::npos) {
-        recordOne(inits);
-    }
-
-    // 3. 完整声母缩写联动记录（保留 zh/ch/sh，如 "fan zhong li" -> "f zh l"）
-    std::string fullInits = ExtractFullInitials(normPy);
-    if (!fullInits.empty() && fullInits != normPy && fullInits != inits && fullInits.find(' ') != std::string::npos) {
-        recordOne(fullInits);
-    }
+    return _impl->wordMemory.CopyForIO();
+}
+bool Lexicon::AdoptUserWordsMemorySnapshot(const memory::Store& saved)
+{
+    if (!_impl || !_impl->wordMemory.AdoptSavedSnapshot(saved)) return false;
+    ImportUserWords(_impl->wordMemory, _impl->userWords); return true;
+}
+void Lexicon::LearnWord(const std::string& pinyinSeq, const std::wstring& word, bool explicitSelection)
+{
+    LearnWordWithReceipt(pinyinSeq, word, explicitSelection);
+}
+memory::Receipt Lexicon::LearnWordWithReceipt(const std::string& pinyinSeq, const std::wstring& word, bool explicitSelection)
+{
+    return _impl ? RecordUserWord(_impl->wordMemory, _impl->userWords, pinyinSeq, word, explicitSelection, 1) : memory::Receipt{};
+}
+bool Lexicon::CanUndoWordReceipt(const memory::Receipt& receipt) const { return _impl && _impl->wordMemory.CanUndoReceipt(receipt); }
+bool Lexicon::UndoWordReceipt(const memory::Receipt& receipt)
+{
+    if (!_impl || !_impl->wordMemory.UndoReceipt(receipt)) return false;
+    ImportUserWords(_impl->wordMemory, _impl->userWords); return true;
+}
+void Lexicon::UndoLearnWord(const std::string& pinyinSeq, const std::wstring& word, bool explicitSelection)
+{
+    if (_impl) RecordUserWord(_impl->wordMemory, _impl->userWords, pinyinSeq, word, explicitSelection, -1);
 }
 
 std::vector<std::wstring> Lexicon::LookupUserWords(const std::string& pinyinSeq) const
@@ -2213,14 +2258,22 @@ std::vector<std::wstring> Lexicon::LookupUserWords(const std::string& pinyinSeq)
     UserWordsMap::const_iterator uit = _impl->userWords.find(pinyinSeq);
     if (uit != _impl->userWords.end()) {
         std::vector<UserWordEnt> sortedU = uit->second;
-        std::stable_sort(sortedU.begin(), sortedU.end(), [](const UserWordEnt& a, const UserWordEnt& b) {
-            if (a.freq != b.freq) return a.freq > b.freq;
-            return a.lastUsed > b.lastUsed;
-        });
+        std::stable_sort(sortedU.begin(), sortedU.end(), PreferUserWord);
         for (size_t i = 0; i < sortedU.size(); ++i) {
             out.push_back(sortedU[i].hz);
         }
     }
+    return out;
+}
+
+std::vector<Lexicon::ScoredCand> Lexicon::LookupUserWordsScored(const std::string& pinyinSeq) const
+{
+    std::vector<ScoredCand> out;
+    const auto found=_impl->userWords.find(pinyinSeq);
+    if(found==_impl->userWords.end())return out;
+    auto words=found->second;std::stable_sort(words.begin(),words.end(),PreferUserWord);
+    for(size_t i=0;i<words.size();++i)out.push_back({words[i].hz,
+        (words[i].strongLast>0?6000000LL:5000000LL)-(long long)(std::min)(i,size_t(999))*1000LL,0,-1});
     return out;
 }
 
@@ -2236,329 +2289,123 @@ std::wstring Lexicon::GetInitialChar(char initial) const
     return std::wstring();
 }
 
-void Lexicon::LearnInitialChar(char initial, const std::wstring& ch)
+void Lexicon::LearnInitialChar(char initial, const std::wstring& ch, bool explicitSelection)
 {
-    if (!_impl || ch.empty()) return;
-    if (initial >= 'A' && initial <= 'Z') initial = (char)(initial - 'A' + 'a');
-    if (initial < 'a' || initial > 'z') return;
-    std::string key(1, initial);
-    if (_impl->userJournalPath.empty() && !_impl->userWordsPath.empty()) {
-#ifdef _WIN32
-        _impl->userJournalPath = _impl->userWordsPath + "." + std::to_string((unsigned long)GetCurrentProcessId()) + ".journal";
-#else
-        _impl->userJournalPath = _impl->userWordsPath + ".journal";
-#endif
-    }
-    double now = (double)time(nullptr);
-    std::vector<UserWordEnt>& vec = _impl->userWords[key];
-    bool found = false;
-    for (size_t i = 0; i < vec.size(); ++i) {
-        if (vec[i].hz == ch) {
-            if (vec[i].freq < 100) vec[i].freq += 1;
-            vec[i].lastUsed = now;
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        UserWordEnt ent;
-        ent.hz = ch;
-        ent.freq = 1;
-        ent.lastUsed = now;
-        vec.push_back(ent);
-    }
-    _impl->pendingUserWords++;
-    AppendUserJournal(_impl->userJournalPath, key, ch);
+    LearnInitialCharWithReceipt(initial, ch, explicitSelection);
 }
-
+memory::Receipt Lexicon::LearnInitialCharWithReceipt(char initial, const std::wstring& ch, bool explicitSelection)
+{
+    if (initial >= 'A' && initial <= 'Z') initial += 'a' - 'A';
+    if (_impl && initial >= 'a' && initial <= 'z')
+        return RecordUserWord(_impl->wordMemory, _impl->userWords, std::string(1, initial), ch, explicitSelection, 1);
+    return {};
+}
+void Lexicon::UndoLearnInitialChar(char initial, const std::wstring& ch, bool explicitSelection)
+{
+    if (initial >= 'A' && initial <= 'Z') initial += 'a' - 'A';
+    if (_impl && initial >= 'a' && initial <= 'z')
+        RecordUserWord(_impl->wordMemory, _impl->userWords, std::string(1, initial), ch, explicitSelection, -1);
+}
 size_t Lexicon::UserWordCount() const
 {
     if (!_impl) return 0;
-    size_t cnt = 0;
-    for (UserWordsMap::const_iterator it = _impl->userWords.begin(); it != _impl->userWords.end(); ++it)
-        cnt += it->second.size();
-    return cnt;
+    size_t n = 0; for (const auto& pair : _impl->wordMemory.Rows()) if (pair.second.Count() > 0) ++n;
+    return n;
 }
-
-int Lexicon::PendingUserWords() const
-{
-    return _impl ? _impl->pendingUserWords : 0;
-}
-
+int Lexicon::PendingUserWords() const { return _impl ? _impl->wordMemory.Pending() : 0; }
 void Lexicon::ClearUserWords()
 {
-    if (_impl) {
-        _impl->userWords.clear();
-        _impl->pendingUserWords = 0;
-    }
+    if (_impl && _impl->wordMemory.Clear()) _impl->userWords.clear();
 }
 
 void Lexicon::PruneUserWords(double maxAgeDays, size_t maxCap)
 {
-    if (!_impl || _impl->userWords.empty()) return;
-    double now = (double)time(nullptr);
-    double maxAgeSec = maxAgeDays * 86400.0;
-
-    // 1. 淘汰低频（freq=1）且长期未使用的自造词
-    for (UserWordsMap::iterator it = _impl->userWords.begin(); it != _impl->userWords.end(); ) {
-        std::vector<UserWordEnt>& vec = it->second;
-        for (size_t i = 0; i < vec.size(); ) {
-            if (vec[i].freq <= 1 && (now - vec[i].lastUsed) > maxAgeSec) {
-                vec.erase(vec.begin() + i);
-            } else {
-                ++i;
-            }
-        }
-        if (vec.empty()) {
-            it = _impl->userWords.erase(it);
-        } else {
-            ++it;
-        }
-    }
-
-    // 2. 容量上限保护（超过 maxCap 时，按频次与最近使用时间淘汰最老旧项）
-    size_t total = 0;
-    for (UserWordsMap::const_iterator it = _impl->userWords.begin(); it != _impl->userWords.end(); ++it)
-        total += it->second.size();
-
-    if (total > maxCap) {
-        struct ItemRef {
-            std::string py;
-            size_t idx;
-            int freq;
-            double lastUsed;
-        };
-        std::vector<ItemRef> all;
-        all.reserve(total);
-        for (UserWordsMap::const_iterator it = _impl->userWords.begin(); it != _impl->userWords.end(); ++it) {
-            for (size_t i = 0; i < it->second.size(); ++i) {
-                ItemRef ref;
-                ref.py = it->first;
-                ref.idx = i;
-                ref.freq = it->second[i].freq;
-                ref.lastUsed = it->second[i].lastUsed;
-                all.push_back(ref);
-            }
-        }
-        std::sort(all.begin(), all.end(), [](const ItemRef& a, const ItemRef& b) {
-            if (a.freq != b.freq) return a.freq > b.freq;
-            return a.lastUsed > b.lastUsed;
-        });
-
-        UserWordsMap pruned;
-        for (size_t i = 0; i < maxCap && i < all.size(); ++i) {
-            const ItemRef& r = all[i];
-            pruned[r.py].push_back(_impl->userWords[r.py][r.idx]);
-        }
-        _impl->userWords = std::move(pruned);
-    }
+    if (!_impl) return;
+    _impl->wordMemory.Prune(maxAgeDays, maxCap);
+    ImportUserWords(_impl->wordMemory, _impl->userWords);
 }
 
 // ---------------- 动态用户二元搭配实现（第三阶段） ----------------
-static bool ReadUserBigramsTsv(const std::string& path, UserBigramsMap& m)
+static void ImportUserBigrams(const memory::Store& store, UserBigramsMap& bigrams)
 {
-    m.clear();
-    std::ifstream fin(path);
-    if (!fin.is_open()) return false;
-    std::string line;
-    while (std::getline(fin, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        size_t t1 = line.find('\t');
-        if (t1 == std::string::npos) continue;
-        size_t t2 = line.find('\t', t1 + 1);
-        if (t2 == std::string::npos) continue;
-        size_t t3 = line.find('\t', t2 + 1);
-        size_t t4 = (t3 != std::string::npos) ? line.find('\t', t3 + 1) : std::string::npos;
-
-        std::string leftPy = line.substr(0, t1);
-        std::string rightPy = line.substr(t1 + 1, t2 - t1 - 1);
-        std::string hzU8 = (t3 != std::string::npos) ? line.substr(t2 + 1, t3 - t2 - 1) : line.substr(t2 + 1);
-        int freq = 1;
-        double lastUsed = 0.0;
-        if (t3 != std::string::npos) {
-            std::string fStr = (t4 != std::string::npos) ? line.substr(t3 + 1, t4 - t3 - 1) : line.substr(t3 + 1);
-            try { freq = std::stoi(fStr); } catch (...) { freq = 1; }
-        }
-        if (t4 != std::string::npos) {
-            try { lastUsed = std::stod(line.substr(t4 + 1)); } catch (...) { lastUsed = 0.0; }
-        }
-        std::wstring hz = U82W(hzU8);
-        if (leftPy.empty() || rightPy.empty() || hz.empty()) continue;
-        if (freq <= 0) freq = 1;
-
-        std::vector<UserBigramEnt>& vec = m[leftPy];
-        bool found = false;
-        for (size_t i = 0; i < vec.size(); ++i) {
-            if (vec[i].rightPy == rightPy && vec[i].rightHz == hz) {
-                if (freq > vec[i].freq) vec[i].freq = freq;
-                if (lastUsed > vec[i].lastUsed) vec[i].lastUsed = lastUsed;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            UserBigramEnt ent;
-            ent.rightPy = rightPy;
-            ent.rightHz = hz;
-            ent.freq = freq;
-            ent.lastUsed = lastUsed;
-            vec.push_back(ent);
-        }
+    bigrams.clear();
+    for (const auto& pair : store.Rows()) {
+        const auto fields = memory::Split(pair.first);
+        if (fields.size() != 3 || pair.second.Count() <= 0) continue;
+        const auto text = U82W(fields[2]); if (text.empty()) continue;
+        bigrams[fields[0]].push_back({ fields[1], text, (std::min)(100, pair.second.Count()), pair.second.last,
+            pair.second.strong ? pair.second.strongLast : 0 });
     }
-    return true;
 }
-
-static bool WriteUserBigramsTsvAtomic(const std::string& path, const UserBigramsMap& m)
-{
-    std::string tmp = path + ".tmp";
-    std::ofstream fout(tmp);
-    if (!fout.is_open()) return false;
-    fout << "# MMfree 用户二元搭配表 (left_py\\tright_py\\tright_hz\\tfreq\\tlast_used)\n";
-    for (UserBigramsMap::const_iterator it = m.begin(); it != m.end(); ++it) {
-        for (size_t i = 0; i < it->second.size(); ++i) {
-            fout << it->first << '\t'
-                 << it->second[i].rightPy << '\t'
-                 << W2U8(it->second[i].rightHz) << '\t'
-                 << it->second[i].freq << '\t'
-                 << std::fixed << it->second[i].lastUsed << '\n';
-        }
-    }
-    fout.flush();
-    fout.close();
-
-    std::wstring wtmp = U82W(tmp);
-    std::wstring wpath = U82W(path);
-    if (!MoveFileExW(wtmp.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        DeleteFileW(wtmp.c_str());
-        return false;
-    }
-    return true;
-}
-
 bool Lexicon::LoadUserBigrams(const std::string& path)
 {
-    if (!_impl) return false;
-    _impl->userBigramsPath = path;
-    _impl->pendingUserBigrams = 0;
-    return ReadUserBigramsTsv(path, _impl->userBigrams);
+    if (!_impl || !_impl->bigramMemory.Load(path)) return false;
+    _impl->userBigramsPath = path; ImportUserBigrams(_impl->bigramMemory, _impl->userBigrams); return true;
 }
-
 bool Lexicon::SaveUserBigrams(const std::string& path)
 {
     if (!_impl) return false;
-    PruneUserBigrams(60.0, 2000);
-    bool ok = WriteUserBigramsTsvAtomic(path, _impl->userBigrams);
-    if (ok) _impl->pendingUserBigrams = 0;
-    return ok;
+    if (!_impl->bigramMemory.Save(path)) return false;
+    _impl->userBigramsPath = path; ImportUserBigrams(_impl->bigramMemory, _impl->userBigrams); return true;
 }
-
-void Lexicon::LearnBigram(const std::string& leftSyls, const std::string& rightSyls, const std::wstring& rightText)
+memory::Store Lexicon::UserBigramsMemorySnapshot() const
 {
-    if (!_impl || leftSyls.empty() || rightSyls.empty() || rightText.empty()) return;
-    double now = (double)time(nullptr);
-    std::vector<UserBigramEnt>& vec = _impl->userBigrams[leftSyls];
-    bool found = false;
-    for (size_t i = 0; i < vec.size(); ++i) {
-        if (vec[i].rightPy == rightSyls && vec[i].rightHz == rightText) {
-            if (vec[i].freq < 100) vec[i].freq += 1;
-            vec[i].lastUsed = now;
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        UserBigramEnt ent;
-        ent.rightPy = rightSyls;
-        ent.rightHz = rightText;
-        ent.freq = 1;
-        ent.lastUsed = now;
-        vec.push_back(ent);
-    }
-    _impl->pendingUserBigrams++;
+    return _impl->bigramMemory.CopyForIO();
 }
-
+bool Lexicon::AdoptUserBigramsMemorySnapshot(const memory::Store& saved)
+{
+    if (!_impl || !_impl->bigramMemory.AdoptSavedSnapshot(saved)) return false;
+    ImportUserBigrams(_impl->bigramMemory, _impl->userBigrams); return true;
+}
+void Lexicon::LearnBigram(const std::string& leftSyls, const std::string& rightSyls,
+                          const std::wstring& rightText, bool explicitSelection)
+{
+    LearnBigramWithReceipt(leftSyls, rightSyls, rightText, explicitSelection);
+}
+memory::Receipt Lexicon::LearnBigramWithReceipt(const std::string& leftSyls, const std::string& rightSyls,
+                          const std::wstring& rightText, bool explicitSelection)
+{
+    if (!_impl) return {};
+    auto receipt = _impl->bigramMemory.RecordWithReceipt({ leftSyls, rightSyls, W2U8(rightText) }, explicitSelection);
+    if (!receipt.Valid()) return {};
+    const auto* row = _impl->bigramMemory.Find({ leftSyls, rightSyls, W2U8(rightText) });
+    auto& entries = _impl->userBigrams[leftSyls];
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const UserBigramEnt& e) {
+        return e.rightPy == rightSyls && e.rightHz == rightText; }), entries.end());
+    if (row && row->Count() > 0) entries.push_back({ rightSyls, rightText, (std::min)(100, row->Count()), row->last,
+        row->strong ? row->strongLast : 0 });
+    if (entries.empty()) _impl->userBigrams.erase(leftSyls);
+    return receipt;
+}
+bool Lexicon::CanUndoBigramReceipt(const memory::Receipt& receipt) const { return _impl && _impl->bigramMemory.CanUndoReceipt(receipt); }
+bool Lexicon::UndoBigramReceipt(const memory::Receipt& receipt)
+{
+    if (!_impl || !_impl->bigramMemory.UndoReceipt(receipt)) return false;
+    ImportUserBigrams(_impl->bigramMemory, _impl->userBigrams); return true;
+}
+void Lexicon::UndoLearnBigram(const std::string& leftSyls, const std::string& rightSyls,
+                              const std::wstring& rightText, bool explicitSelection)
+{
+    if (!_impl || !_impl->bigramMemory.Record({ leftSyls, rightSyls, W2U8(rightText) }, explicitSelection, -1)) return;
+    ImportUserBigrams(_impl->bigramMemory, _impl->userBigrams);
+}
 size_t Lexicon::UserBigramCount() const
 {
     if (!_impl) return 0;
-    size_t cnt = 0;
-    for (UserBigramsMap::const_iterator it = _impl->userBigrams.begin(); it != _impl->userBigrams.end(); ++it)
-        cnt += it->second.size();
-    return cnt;
+    size_t n = 0; for (const auto& pair : _impl->bigramMemory.Rows()) if (pair.second.Count() > 0) ++n;
+    return n;
 }
-
-int Lexicon::PendingUserBigrams() const
-{
-    return _impl ? _impl->pendingUserBigrams : 0;
-}
-
+int Lexicon::PendingUserBigrams() const { return _impl ? _impl->bigramMemory.Pending() : 0; }
 void Lexicon::ClearUserBigrams()
 {
-    if (!_impl) return;
-    _impl->userBigrams.clear();
-    _impl->pendingUserBigrams = 0;
-    if (!_impl->userBigramsPath.empty()) {
-        std::wstring wp = U82W(_impl->userBigramsPath);
-        DeleteFileW(wp.c_str());
-    }
+    if (_impl && _impl->bigramMemory.Clear()) _impl->userBigrams.clear();
 }
 
 void Lexicon::PruneUserBigrams(double maxAgeDays, size_t maxCap)
 {
-    if (!_impl || _impl->userBigrams.empty()) return;
-    double now = (double)time(nullptr);
-    double maxAgeSec = maxAgeDays * 86400.0;
-
-    for (UserBigramsMap::iterator it = _impl->userBigrams.begin(); it != _impl->userBigrams.end(); ) {
-        std::vector<UserBigramEnt>& vec = it->second;
-        for (size_t i = 0; i < vec.size(); ) {
-            if (vec[i].freq <= 1 && (now - vec[i].lastUsed) > maxAgeSec) {
-                vec.erase(vec.begin() + i);
-            } else {
-                ++i;
-            }
-        }
-        if (vec.empty()) {
-            it = _impl->userBigrams.erase(it);
-        } else {
-            ++it;
-        }
-    }
-
-    size_t total = 0;
-    for (UserBigramsMap::const_iterator it = _impl->userBigrams.begin(); it != _impl->userBigrams.end(); ++it)
-        total += it->second.size();
-
-    if (total > maxCap) {
-        struct ItemRef {
-            std::string leftPy;
-            size_t idx;
-            int freq;
-            double lastUsed;
-        };
-        std::vector<ItemRef> all;
-        all.reserve(total);
-        for (UserBigramsMap::const_iterator it = _impl->userBigrams.begin(); it != _impl->userBigrams.end(); ++it) {
-            for (size_t i = 0; i < it->second.size(); ++i) {
-                ItemRef ref;
-                ref.leftPy = it->first;
-                ref.idx = i;
-                ref.freq = it->second[i].freq;
-                ref.lastUsed = it->second[i].lastUsed;
-                all.push_back(ref);
-            }
-        }
-        std::sort(all.begin(), all.end(), [](const ItemRef& a, const ItemRef& b) {
-            if (a.freq != b.freq) return a.freq > b.freq;
-            return a.lastUsed > b.lastUsed;
-        });
-
-        UserBigramsMap pruned;
-        for (size_t i = 0; i < maxCap && i < all.size(); ++i) {
-            const ItemRef& r = all[i];
-            pruned[r.leftPy].push_back(_impl->userBigrams[r.leftPy][r.idx]);
-        }
-        _impl->userBigrams = std::move(pruned);
-    }
+    if (!_impl) return;
+    _impl->bigramMemory.Prune(maxAgeDays, maxCap);
+    ImportUserBigrams(_impl->bigramMemory, _impl->userBigrams);
 }
 
 } // namespace py

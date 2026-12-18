@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "kind": "bootstrap-character-bigram-and-pos",
+  "source_manifest_sha256": "5d00ea3b083db2d56eb1476a388dbca01819d40cc0f650edbb290715ee10310e",
+  "original_corpus_sha256": "1fe8ed5c4ddb13548d9bc1d3aa5439b35e4cc63f6f998f7890727ae1a4ec0e19",
+  "original_sentences": 155,
+  "pairs": 43275,
+  "pos_chars": 2717,
+  "generated_sha256": "e78dafc352cbcb06efae76df121edf13dfd4c5199cea4e6bba5d47b1e0330aa2",
+  "data_scope": "jieba within-word frequency and POS statistics plus original synthetic development sentences; no user input and no heldout corpus",
+  "limitations": "Small bootstrap model, not representative usage training or market accuracy evidence."
+}

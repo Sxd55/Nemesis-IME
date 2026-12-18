@@ -1,8 +1,11 @@
-// MMfreeSetup.cpp - MMfree 拼音输入法单文件一体化控制中心 (绿色安装器 + 个性化设置面板)
+// MMfreeSetup.cpp - Mnemosyne 输入法单文件一体化控制中心 (绿色安装器 + 个性化设置面板)
 // 特性：纯 Win32 + GDI+ 极清抗锯齿 / 单文件全功能整合 / 自由字号与横竖排 / 词库导入导出 / 一键免安装与安全卸载
 #define UNICODE
 #define _UNICODE
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -21,6 +24,14 @@
 #include <sstream>
 
 #include <gdiplus.h>
+#include "settings-memory.h"
+#include "memory-manager.h"
+#include "settings-diagnostics.h"
+#include "settings-updates.h"
+#include "build-version.h"
+#include "brand-icons.h"
+#include "approved-settings-native.h"
+#include "update-prompt-window.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -54,9 +65,10 @@ struct AppConfig {
     int candPerPage = 7;
     int theme = 0; // 0=Auto, 1=Light, 2=Dark
     int style = 0; // 0=Fluent, 1=Linear, 2=LiquidGlass, 3=NeoBrutalism, 4=Neumorphism, 5=RetroCRT, 6=Muji
+    int uiSlide = -1, uiDynamic = -1, uiPage = -1;
     bool anim = true;
     int animPreset = 0; // 0=灵动水润, 1=机械触感, 2=未来赛博, 3=禅意气泡
-    int fontSize = 25; // 22, 25, 29
+    int fontSize = 14; // Compact logical pixels; Windows monitor DPI is applied once.
     int layoutDir = 0; // 0=横排, 1=竖排
     bool smartPunct = true; // 成对标点与光标置中
     bool assoc = false;
@@ -75,8 +87,20 @@ struct AppConfig {
 };
 
 static AppConfig g_cfg;
+static imesettings::UpdateController g_updates;
+static mnsettings::View g_settingsView;
+static HWND g_repositoryEdit=nullptr;
+static WNDPROC g_repositoryProc=nullptr;
+static std::wstring g_settingsNotice;
+static bool g_settingsInitial=true;
 static std::wstring g_iniPath;
 static std::wstring g_dataDir;
+
+static bool IsRetainedStyle(int id){switch(id){case 8:case 10:case 11:case 17:case 18:case 19:case 25:case 26:case 27:case 28:case 29:case 30:case 31:case 32:case 33:case 34:return true;default:return false;}}
+static const wchar_t* kPresetNames[]={L"琉璃幻彩",L"极简磁吸",L"莫奈睡莲",L"故障艺术",L"生成式 · 流场",L"现代原生",L"苹果玻璃",L"新野兽派",L"字符故障 · LetterGlitch",L"生成式 · 粒子星云",L"分形脉冲",L"液态玻璃 · iOS 26/27",L"纸白",L"墨色",L"新拟物派",L"赛博朋克霓虹",L"街机 CRT",L"酸性切片",L"波普艺术",L"合成波",L"暗夜聚光",L"电光脉冲",L"极光流体",L"矩阵解码",L"流金铬影",L"Dot Field · 立体透镜点阵",L"Micro Slats · 信号微板光栅",L"Glass Surface · 液态光学",L"电子墨水屏",L"瑞士网格",L"磁针场 · Magnetic Needles",L"有序抖动场 · Bayer Dither",L"水下焦散 · Caustic Pool",L"测绘等高线 · Topo Contour",L"半调印刷 · Halftone Screen"};
+static const wchar_t* kslideNames[]={L"跟随预设",L"预设原效",L"无滑动",L"流体滑动",L"弹簧滑动",L"胶冻形变",L"惯性回弹",L"像素步进",L"扫光滑块",L"目标锁定",L"磁吸滑动"};
+static const wchar_t* kdynamicNames[]={L"跟随预设",L"预设原效",L"无动态",L"弹性磁吸",L"雾光呼吸 · 增强",L"虹彩相位",L"扫描显影",L"故障切片",L"像素解构",L"卡通挤压",L"运动残像",L"墨色晕染",L"轮廓描画",L"光束巡游",L"聚光灯",L"电光流边",L"极光流体",L"矩阵脉冲",L"流金反光"};
+static const wchar_t* kpageFxNames[]={L"跟随预设",L"无翻页文字特效",L"轻淡入",L"上浮",L"错位波浪",L"立体翻转",L"微缩放",L"横向滑入",L"字符解码",L"瞬时故障"};
 
 // 字体系统 (高DPI动态生成)
 static HFONT g_fTitle = nullptr;     // 22px Bold
@@ -91,6 +115,7 @@ static HFONT g_fSmall = nullptr;     // 13px Regular
 // 交互操作枚举
 enum UIAction {
     ACT_NONE = 0,
+    ACT_STYLE_MENU, ACT_SLIDE_MENU, ACT_DYNAMIC_MENU, ACT_PAGE_MENU,
     ACT_WIN_MIN, ACT_WIN_CLOSE,
     ACT_TAB_SETTINGS, ACT_TAB_SETUP,
 
@@ -100,7 +125,7 @@ enum UIAction {
     ACT_STYLE_11, ACT_STYLE_12, ACT_STYLE_13,
     ACT_THEME_AUTO, ACT_THEME_LIGHT, ACT_THEME_DARK,
     ACT_CAND_5, ACT_CAND_7, ACT_CAND_9,
-    ACT_FONT_22, ACT_FONT_25, ACT_FONT_29,
+    ACT_FONT_MENU, ACT_FONT_22, ACT_FONT_25, ACT_FONT_29,
     ACT_LAYOUT_HORZ, ACT_LAYOUT_VERT,
     ACT_CHK_ANIM,
     ACT_ANIM_PRESET_0, ACT_ANIM_PRESET_1, ACT_ANIM_PRESET_2, ACT_ANIM_PRESET_3,
@@ -124,7 +149,9 @@ enum UIAction {
     ACT_SETUP_UNINSTALL,
     ACT_SETUP_OPEN_TARGET_DIR,
     ACT_SETUP_REFRESH,
-    ACT_SCROLL_THUMB
+    ACT_SCROLL_THUMB,
+    ACT_BTN_MANAGE_MEMORY,
+    ACT_BTN_LIMITED_DIAGNOSTICS
 };
 
 struct ClickableItem {
@@ -160,13 +187,7 @@ static bool DetectSystemDarkMode() {
     return val == 0;
 }
 
-static bool IsCurrentDark() {
-    if (g_curTab == TAB_SETTINGS) {
-        if (g_cfg.theme == 1) return false;
-        if (g_cfg.theme == 2) return true;
-    }
-    return DetectSystemDarkMode();
-}
+static bool IsCurrentDark() { return false; }
 
 // Fluent 调色板
 struct Palette {
@@ -535,14 +556,45 @@ static std::wstring GetCurrentExeDir() {
     return path;
 }
 
+static std::wstring GetActualProgramInstallDir() {
+    HKEY hKey = nullptr;
+    std::wstring subKey = std::wstring(L"CLSID\\") + kClsidStr + L"\\InprocServer32";
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, subKey.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t regPath[MAX_PATH] = { 0 };
+        DWORD bytes = sizeof(regPath) - sizeof(wchar_t);
+        DWORD type = 0;
+        LONG lr = RegQueryValueExW(hKey, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(regPath), &bytes);
+        RegCloseKey(hKey);
+        if (lr == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && regPath[0] != 0) {
+            std::wstring p(regPath);
+            size_t slash = p.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) {
+                std::wstring dir = p.substr(0, slash);
+                if (GetFileAttributesW(dir.c_str()) != INVALID_FILE_ATTRIBUTES) return dir;
+            }
+        }
+    }
+    std::wstring exeDir = GetCurrentExeDir();
+    if (GetFileAttributesW((exeDir + L"\\tip_x64.dll").c_str()) != INVALID_FILE_ATTRIBUTES) return exeDir;
+    return GetTargetInstallDir();
+}
+
 static bool CheckIsInstalled() {
     HKEY hKey = nullptr;
-    std::wstring subKey = std::wstring(L"CLSID\\") + kClsidStr;
+    std::wstring subKey = std::wstring(L"CLSID\\") + kClsidStr + L"\\InprocServer32";
     if (RegOpenKeyExW(HKEY_CLASSES_ROOT, subKey.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t regPath[MAX_PATH] = { 0 };
+        DWORD bytes = sizeof(regPath) - sizeof(wchar_t);
+        DWORD type = 0;
+        LONG lr = RegQueryValueExW(hKey, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(regPath), &bytes);
         RegCloseKey(hKey);
-        std::wstring dllPath = GetTargetInstallDir() + L"\\tip_x64.dll";
-        DWORD attr = GetFileAttributesW(dllPath.c_str());
-        return (attr != INVALID_FILE_ATTRIBUTES);
+        if (lr == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && regPath[0] != 0) {
+            return GetFileAttributesW(regPath) != INVALID_FILE_ATTRIBUTES;
+        }
+        std::wstring dllPath = GetCurrentExeDir() + L"\\tip_x64.dll";
+        if (GetFileAttributesW(dllPath.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+        dllPath = GetTargetInstallDir() + L"\\tip_x64.dll";
+        return GetFileAttributesW(dllPath.c_str()) != INVALID_FILE_ATTRIBUTES;
     }
     return false;
 }
@@ -792,7 +844,7 @@ static bool ParseWordLine(const std::wstring& line, std::wstring& outWord, std::
 }
 
 static void DoExportUserWords(HWND hWnd) {
-    wchar_t szFile[MAX_PATH] = L"MMfree_UserWords_Backup.txt";
+    wchar_t szFile[MAX_PATH] = L"Nemesis_UserWords_Backup.txt";
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = hWnd;
     ofn.lpstrFilter = L"文本词库文件 (*.txt;*.tsv)\0*.txt;*.tsv\0所有文件 (*.*)\0*.*\0";
@@ -803,7 +855,7 @@ static void DoExportUserWords(HWND hWnd) {
 
     if (!GetSaveFileNameW(&ofn)) return;
 
-    std::wstring uWordsFile = g_dataDir + L"\\tip_user_words.tsv";
+    std::wstring uWordsFile = g_dataDir + L"\\tip_windows_words.tsv";
     std::vector<std::wstring> lines;
     ReadLinesAutoEncoding(uWordsFile, lines);
 
@@ -822,7 +874,7 @@ static void DoExportUserWords(HWND hWnd) {
     char header[512];
     sprintf_s(header,
         "# ========================================================\n"
-        "# MMfree 拼音输入法 - 用户自造词库备份\n"
+        "# Nemesis 输入法 - 用户自造词库备份\n"
         "# 导出时间: %04d-%02d-%02d %02d:%02d:%02d\n"
         "# 格式规范: 词条 [Tab] 拼音 [Tab] 词频\n"
         "# ========================================================\n",
@@ -863,57 +915,45 @@ static void DoImportUserWords(HWND hWnd) {
         return;
     }
 
-    std::wstring uWordsFile = g_dataDir + L"\\tip_user_words.tsv";
-    std::vector<std::wstring> curLines;
-    ReadLinesAutoEncoding(uWordsFile, curLines);
-
+    const std::wstring uWordsFile = g_dataDir + L"\\tip_windows_words.tsv";
     std::map<std::pair<std::wstring, std::wstring>, int> wordMap;
-    for (const auto& line : curLines) {
-        std::wstring w, py;
-        int freq = 100;
-        if (ParseWordLine(line, w, py, freq)) {
-            NormalizePinyin(py);
-            wordMap[{w, py}] = freq;
-        }
-    }
-
-    size_t oldCount = wordMap.size();
     size_t parsedCount = 0;
-
+    size_t unsegmentedCount = 0;
     for (const auto& line : lines) {
-        std::wstring w, py;
-        int freq = 100;
-        if (ParseWordLine(line, w, py, freq)) {
-            NormalizePinyin(py);
-            auto it = wordMap.find({w, py});
-            if (it != wordMap.end()) {
-                if (freq > it->second) it->second = freq;
-            } else {
-                wordMap[{w, py}] = freq;
-            }
-            parsedCount++;
+        std::wstring word, pinyin;
+        int frequency = 100;
+        if (!ParseWordLine(line, word, pinyin, frequency)) continue;
+        NormalizePinyin(pinyin);
+        std::replace(pinyin.begin(), pinyin.end(), L'\'', L' ');
+        while (!pinyin.empty() && pinyin.back() == L' ') pinyin.pop_back();
+        if (word.empty() || pinyin.empty()) continue;
+        // Do not guess ambiguous multi-character spellings such as xian.
+        if (word.size() > 1 && pinyin.find(L' ') == std::wstring::npos) {
+            ++unsegmentedCount;
+            continue;
         }
+        auto& stored = wordMap[{word, pinyin}];
+        stored = (std::max)(stored, frequency);
+        ++parsedCount;
     }
-
-    size_t newCount = wordMap.size();
-    size_t addedCount = newCount - oldCount;
-
-    FILE* fp = nullptr;
-    if (_wfopen_s(&fp, uWordsFile.c_str(), L"wb") != 0 || !fp) {
-        MessageBoxW(hWnd, L"写入用户词库文件失败！请检查数据目录写入权限。", L"导入错误", MB_OK | MB_ICONERROR);
+    if (wordMap.empty()) {
+        MessageBoxW(hWnd, L"文件中没有可导入的有效词条。多字词的拼音请按音节分隔（如 ni hao 或 ni'hao）。原有记忆未改变。", L"导入提示", MB_OK | MB_ICONINFORMATION);
         return;
     }
-
-    for (const auto& kv : wordMap) {
-        std::wstring line = kv.first.first + L"\t" + kv.first.second + L"\t" + std::to_wstring(kv.second) + L"\n";
-        std::string u8 = WideToUtf8(line);
-        fwrite(u8.c_str(), 1, u8.size(), fp);
+    std::vector<py::memory::ImportRow> imported;
+    for (const auto& entry : wordMap) {
+        imported.push_back({{WideToUtf8(entry.first.second), WideToUtf8(entry.first.first)},
+                            (std::max)(1, entry.second), (double)time(nullptr)});
     }
-    fclose(fp);
-
+    py::memory::ImportResult result;
+    if (!py::memory::ImportMerge(WideToUtf8(uWordsFile), 2, imported, &result)) {
+        MessageBoxW(hWnd, L"词库合并未完成，可能有其他程序正在保存记忆，请稍后重试。", L"导入错误", MB_OK | MB_ICONERROR);
+        return;
+    }
+    imesettings::NotifyMemoryReload();
     wchar_t tip[512];
-    swprintf_s(tip, L"外部词库导入成功！\n\n已成功解析外部词条：%zu 条\n新增独立词条：%zu 条\n当前总记忆词条：%zu 条\n（已自动识别编码并完成去重合并）",
-               parsedCount, addedCount, newCount);
+    swprintf_s(tip, L"外部词库导入成功！\n\n有效词条：%zu 条\n新增词条：%zu 条\n当前记忆词条：%zu 条\n未分隔音节的多字词已跳过：%zu 条\n已保留其他应用的学习结果。",
+               parsedCount, result.added, result.after, unsegmentedCount);
     MessageBoxW(hWnd, tip, L"词库导入完成", MB_OK | MB_ICONINFORMATION);
 }
 
@@ -945,22 +985,21 @@ static void LoadConfig() {
         else if (k == "theme") g_cfg.theme = std::atoi(v.c_str());
         else if (k == "style") {
             int sv = std::atoi(v.c_str());
-            if (sv == 12) sv = 11;   // 旧 13 项表残留值自愈：12=生成式经典 -> 新编号 11
-            g_cfg.style = (sv >= 0 && sv <= 13) ? sv : 0;
+            g_cfg.style = IsRetainedStyle(sv) ? sv : 17;
         }
-        else if (k == "anim") g_cfg.anim = on;
+        else if(k=="ui_slide")g_cfg.uiSlide=std::atoi(v.c_str());else if(k=="ui_dynamic")g_cfg.uiDynamic=std::atoi(v.c_str());else if(k=="ui_page")g_cfg.uiPage=std::atoi(v.c_str());else if (k == "anim") g_cfg.anim = on;
         else if (k == "anim_preset") g_cfg.animPreset = std::atoi(v.c_str());
         else if (k == "font_size") {
             int val = std::atoi(v.c_str());
-            if (val >= 16 && val <= 36) g_cfg.fontSize = val;
+            if (val >= 14 && val <= 36) g_cfg.fontSize = val;
         }
         else if (k == "layout_dir") {
             int val = std::atoi(v.c_str());
             if (val >= 0 && val <= 1) g_cfg.layoutDir = val;
         }
         else if (k == "smart_punct") g_cfg.smartPunct = on;
-        else if (k == "assoc") g_cfg.assoc = on;
-        else if (k == "fuzzy_enabled") g_cfg.fuzzyEnabled = on;
+        else if (k == "assoc") g_cfg.assoc = false;
+        else if (k == "fuzzy_enabled") g_cfg.fuzzyEnabled = false;
         else if (k == "fuzzy_zh_z") g_cfg.fuzzy_zh_z = on;
         else if (k == "fuzzy_ch_c") g_cfg.fuzzy_ch_c = on;
         else if (k == "fuzzy_sh_s") g_cfg.fuzzy_sh_s = on;
@@ -981,11 +1020,12 @@ static bool SaveConfig() {
         std::ofstream fout(path);
         if (!fout.is_open()) return false;
 
-        fout << "# MMfree 拼音输入法设置 (UTF-8 / ASCII)\n";
+        fout << "# Nemesis 输入法设置 (UTF-8 / ASCII)\n";
         fout << "assoc=" << (g_cfg.assoc ? "1" : "0") << "\n";
         fout << "keylog=0\n";
         fout << "cand_per_page=" << g_cfg.candPerPage << "\n";
         fout << "theme=" << g_cfg.theme << "\n";
+        fout << "ui_slide=" << g_cfg.uiSlide << "\nui_dynamic=" << g_cfg.uiDynamic << "\nui_page=" << g_cfg.uiPage << "\n";
         fout << "style=" << g_cfg.style << "\n";
         fout << "anim=" << (g_cfg.anim ? "1" : "0") << "\n";
         fout << "anim_preset=" << g_cfg.animPreset << "\n";
@@ -1007,8 +1047,9 @@ static bool SaveConfig() {
         fout << "fuzzy_ian_iang=" << (g_cfg.fuzzy_ian_iang ? "1" : "0") << "\n";
         fout << "fuzzy_uan_uang=" << (g_cfg.fuzzy_uan_uang ? "1" : "0") << "\n";
 
+        g_updates.WriteFields(fout);
         fout.flush();
-        return true;
+        return fout.good();
     };
 
     bool ok = writeTo(g_iniPath);
@@ -1037,11 +1078,12 @@ static bool DoInstallIME(HWND hWnd) {
 
     const wchar_t* kFilesToCopy[] = {
         L"tip_x64.dll",
-        L"dict_index.bin",
-        L"dict_pinyin.bin",
-        L"dict_words.bin",
+        L"tip_lex.dat",
+        L"tip_lex_ref10k.tsv",
         L"tip_enable.exe",
-        L"MMfreeSetup.exe"
+        L"MMfreeSetup.exe",
+        L"MMfreeWebUI.exe",
+        L"cand_web.html"
     };
 
     for (const auto& f : kFilesToCopy) {
@@ -1086,7 +1128,7 @@ static bool DoInstallIME(HWND hWnd) {
     ShellExecuteW(NULL, L"open", L"powershell.exe", psCmd.c_str(), NULL, SW_HIDE);
 
     MessageBoxW(hWnd,
-                L"🎉 MMfree 拼音输入法安装/更新成功！\n\n"
+                L"Nemesis 输入法安装/更新成功！\n\n"
                 L"• 核心 TSF 组件与离线字典已就绪\n"
                 L"• 语言档案已自动激活\n"
                 L"• 您可直接在任何输入框按「Win + 空格」切换并使用！",
@@ -1095,7 +1137,7 @@ static bool DoInstallIME(HWND hWnd) {
 }
 
 static bool DoUninstallIME(HWND hWnd) {
-    if (MessageBoxW(hWnd, L"确定要从系统中安全卸载 MMfree 拼音输入法吗？", L"卸载确认", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+    if (MessageBoxW(hWnd, L"确定要从系统中安全卸载 Nemesis 输入法吗？", L"卸载确认", MB_YESNO | MB_ICONQUESTION) != IDYES) {
         return false;
     }
 
@@ -1132,7 +1174,7 @@ static bool DoUninstallIME(HWND hWnd) {
         ShellExecuteW(hWnd, L"open", L"regsvr32.exe", cmd.c_str(), NULL, SW_HIDE);
     }
 
-    MessageBoxW(hWnd, L"MMfree 拼音输入法已成功从系统中安全卸载！", L"卸载完成", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(hWnd, L"Nemesis 输入法已成功从系统中安全卸载！", L"卸载完成", MB_OK | MB_ICONINFORMATION);
     return true;
 }
 
@@ -1188,665 +1230,92 @@ static void ApplyDwmWindowAttributes(HWND hWnd, bool dark) {
 }
 
 // ---------------- 界面渲染 ----------------
+static LRESULT CALLBACK RepositoryEditProc(HWND edit,UINT message,WPARAM wp,LPARAM lp){
+    if(message==WM_SETFOCUS)g_settingsView.focus=mnsettings::RepoEdit;
+    if(message==WM_KEYDOWN&&wp==VK_TAB){HWND owner=GetParent(edit);SetFocus(owner);SendMessageW(owner,WM_KEYDOWN,wp,lp);return 0;}
+    if(message==WM_KEYDOWN&&wp==VK_RETURN){HWND owner=GetParent(edit);SetFocus(owner);PostMessageW(owner,WM_COMMAND,4201,0);return 0;}
+    if(message==WM_MOUSEWHEEL){return SendMessageW(GetParent(edit),message,wp,lp);}
+    return CallWindowProcW(g_repositoryProc,edit,message,wp,lp);
+}
 static void RenderUI(HWND hWnd, HDC hdc, int winW, int winH) {
-    bool dark = IsCurrentDark();
-    Palette p = GetPalette(dark);
-    bool isInstalled = CheckIsInstalled();
-
-    HDC memDC = CreateCompatibleDC(hdc);
-    HBITMAP memBmp = CreateCompatibleBitmap(hdc, winW, winH);
-    HGDIOBJ oldBmp = SelectObject(memDC, memBmp);
-
-    HBRUSH bgBrush = CreateSolidBrush(p.bgWnd);
-    RECT rcClient = { 0, 0, winW, winH };
-    FillRect(memDC, &rcClient, bgBrush);
-    DeleteObject(bgBrush);
-
-    Gdiplus::Graphics g(memDC);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-
-    g_items.clear();
-
-    const int kTopH = S(68);
-    const int kBottomH = S(72);
-    const int kPadX = S(24);
-    const int viewportY = kTopH;
-    const int viewportH = (std::max)(S(100), winH - kTopH - kBottomH);
-    const int viewportBottom = viewportY + viewportH;
-    g_viewportH = viewportH;
-
-    // 限制当前滚动偏移范围
-    if (g_scrollY > g_maxScrollY) g_scrollY = g_maxScrollY;
-    if (g_scrollY < 0) g_scrollY = 0;
-
-    // 滚动条存在时右侧预留微空间，避免遮盖卡片边框
-    int cardRightPad = (g_maxScrollY > 0) ? S(14) : 0;
-    int kCardW = winW - kPadX * 2 - cardRightPad;
-
-    // ========================================================
-    // [1] 中间可滚动视口绘制 (受视口矩形精准裁剪，支持丝滑滚动)
-    // ========================================================
-    g.SetClip(Gdiplus::Rect(0, viewportY, winW, viewportH));
-
-    int curY = viewportY + S(12) - g_scrollY;
-
-    if (g_curTab == TAB_SETTINGS) {
-        // ---- [Tab 0: 设置页面] ----
-        // 卡片一：🎨 界面外观与主题个性化 (独立分行排布，充足高度 S(456)，彻底杜绝任何水平溢出)
-        int yCard1 = curY;
-        int hCard1 = S(456);
-        DrawCard(g, kPadX, yCard1, kCardW, hCard1, p);
-        {
-            int cx = kPadX + S(20);
-            int cy = yCard1 + S(16);
-
-            SelectObject(memDC, g_fCardTitle);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kC1Title = L"🎨  界面外观与主题个性化";
-            DrawSectionTitle(g, memDC, cx, cy, kC1Title, p);
-            cy += S(30);
-
-            // 1. 主题风格与动效全套预设 (一套预设 = 风格化UI + 专属高级动效)
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textSecondary);
-            const wchar_t* kLblStyle = L"主题预设：";
-            TextOutW(memDC, cx, cy + S(4), kLblStyle, (int)wcslen(kLblStyle));
-
-            const struct { const wchar_t* name; UIAction act; int w; } kStylesRow1[] = {
-                { L"琉璃幻彩", ACT_STYLE_0, S(130) },
-                { L"极简磁吸", ACT_STYLE_1, S(130) },
-                { L"莫奈睡莲", ACT_STYLE_2, S(130) },
-                { L"故障艺术", ACT_STYLE_3, S(130) },
-                { L"生成式·流场", ACT_STYLE_4, S(130) },
-            };
-            const struct { const wchar_t* name; UIAction act; int w; } kStylesRow2[] = {
-                { L"现代原生", ACT_STYLE_5, S(130) },
-                { L"苹果玻璃", ACT_STYLE_6, S(130) },
-                { L"新野兽派", ACT_STYLE_7, S(130) },
-                { L"赛博终端", ACT_STYLE_8, S(130) },
-                { L"生成式·粒子星云", ACT_STYLE_9, S(130) },
-            };
-            const struct { const wchar_t* name; UIAction act; int w; } kStylesRow3[] = {
-                { L"生成式·分形脉冲", ACT_STYLE_10, S(130) },
-                { L"生成式·经典", ACT_STYLE_11, S(130) },
-                { L"纸白", ACT_STYLE_12, S(130) },
-                { L"墨色", ACT_STYLE_13, S(130) },
-            };
-
-            int sx = cx + S(80);
-            int sy = cy;
-            // 自适应药丸宽度：按可用空间均分 5 列，任何窗口宽度/DPI 下绝不水平溢出
-            int pillRight = kPadX + kCardW - S(20);
-            int availW = pillRight - sx;
-            int gapW = S(8);
-            int pillW = (availW - gapW * 4) / 5;
-            if (pillW > S(200)) pillW = S(200);
-            if (pillW < S(96)) pillW = S(96);
-            for (const auto& item : kStylesRow1) {
-                RECT r = { sx, sy, sx + pillW, sy + S(30) };
-                DrawPill(g, memDC, r, g_cfg.style == (item.act - ACT_STYLE_0), item.act, item.name, p);
-                RegisterScrollItem(sx, sy, pillW, S(30), item.act, viewportY, viewportBottom);
-                sx += pillW + gapW;
-            }
-            sx = cx + S(80);
-            sy += S(36);
-            for (const auto& item : kStylesRow2) {
-                RECT r = { sx, sy, sx + pillW, sy + S(30) };
-                DrawPill(g, memDC, r, g_cfg.style == (item.act - ACT_STYLE_0), item.act, item.name, p);
-                RegisterScrollItem(sx, sy, pillW, S(30), item.act, viewportY, viewportBottom);
-                sx += pillW + gapW;
-            }
-            sx = cx + S(80);
-            sy += S(36);
-            for (const auto& item : kStylesRow3) {
-                RECT r = { sx, sy, sx + pillW, sy + S(30) };
-                DrawPill(g, memDC, r, g_cfg.style == (item.act - ACT_STYLE_0), item.act, item.name, p);
-                RegisterScrollItem(sx, sy, pillW, S(30), item.act, viewportY, viewportBottom);
-                sx += pillW + gapW;
-            }
-            sy += S(34);
-
-            // 动态手感与视觉特性说明（随选中预设即刻动态切换）
-            const wchar_t* kPresetTips[] = {
-                L"✨ 琉璃幻彩：深紫底 + 粉青金渐变流动高光 · 外圈彩虹描边旋转",
-                L"✨ 极简磁吸：磁吸滑块弹性跟随 · 红色呼吸光边 · 击键顿挫瞬弹",
-                L"✨ 莫奈睡莲：水面色斑与晨雾光 · 选中项落笔式晕开淡入",
-                L"✨ 故障艺术：RGB 错位与扫描线撕裂 · 选中项抖动撕裂",
-                L"✨ 生成式·流场：流动线场与缓慢漂移的噪声纹理",
-                L"✨ 现代原生 (Win11 Fluent)：系统级分层材质 · 滑行胶囊 · 天际蓝指示条",
-                L"✨ 苹果玻璃 (macOS)：毛玻璃面板 · 青绿果冻胶囊 · 弹性滑动",
-                L"✨ 新野兽派：粗黑边框 + 硬阴影 · 高亮按压下陷弹跳",
-                L"✨ 赛博终端：荧光绿等宽字 · 扫描线与闪烁光标 · 点阵打字机",
-                L"✨ 生成式·粒子星云：漂移粒子与星云光晕 · 选中项脉冲",
-                L"✨ 生成式·分形脉冲：同心环脉冲扩散 · 选中项心跳光",
-                L"✨ 生成式·经典：点阵流动 + 斜纹漂移 · 选中项呼吸光晕",
-                L"纸白：柔和纸色与绿色高亮 · 专注日常输入",
-                L"墨色：清晰墨蓝与柔和高亮 · 沉浸书写",
-            };
-            int tipIdx = (g_cfg.style >= 0 && g_cfg.style <= 13) ? g_cfg.style : 0;
-            SelectObject(memDC, g_fSmall);
-            SetTextColor(memDC, p.accent);
-            TextOutW(memDC, cx + S(80), sy, kPresetTips[tipIdx], (int)wcslen(kPresetTips[tipIdx]));
-            cy = sy + S(32);
-
-            // 2. 候选字号 (单列一行，宽裕舒展绝不溢出)
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textSecondary);
-            const wchar_t* kLblFont = L"候选字号：";
-            TextOutW(memDC, cx, cy + S(4), kLblFont, (int)wcslen(kLblFont));
-
-            int fx = cx + S(80);
-            const struct { const wchar_t* name; UIAction act; int w; int val; } kFonts[] = {
-                { L"标准 22px", ACT_FONT_22, S(100), 22 },
-                { L"大字 25px", ACT_FONT_25, S(100), 25 },
-                { L"超大 29px", ACT_FONT_29, S(100), 29 },
-            };
-            for (const auto& item : kFonts) {
-                RECT r = { fx, cy, fx + item.w, cy + S(30) };
-                DrawPill(g, memDC, r, g_cfg.fontSize == item.val, item.act, item.name, p);
-                RegisterScrollItem(fx, cy, item.w, S(30), item.act, viewportY, viewportBottom);
-                fx += item.w + S(8);
-            }
-            cy += S(36);
-
-            // 3. 排版方向 (单列一行)
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textSecondary);
-            const wchar_t* kLblLayout = L"排版方向：";
-            TextOutW(memDC, cx, cy + S(4), kLblLayout, (int)wcslen(kLblLayout));
-
-            int lx = cx + S(80);
-            const struct { const wchar_t* name; UIAction act; int w; int val; } kLayouts[] = {
-                { L"↔ 横排候选", ACT_LAYOUT_HORZ, S(110), 0 },
-                { L"↕ 竖排候选", ACT_LAYOUT_VERT, S(110), 1 },
-            };
-            for (const auto& item : kLayouts) {
-                RECT r = { lx, cy, lx + item.w, cy + S(30) };
-                DrawPill(g, memDC, r, g_cfg.layoutDir == item.val, item.act, item.name, p);
-                RegisterScrollItem(lx, cy, item.w, S(30), item.act, viewportY, viewportBottom);
-                lx += item.w + S(8);
-            }
-            cy += S(36);
-
-            // 4. 主题色彩 (单列一行)
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textSecondary);
-            const wchar_t* kLblTheme = L"主题色彩：";
-            TextOutW(memDC, cx, cy + S(4), kLblTheme, (int)wcslen(kLblTheme));
-
-            int tx = cx + S(80);
-            const struct { const wchar_t* name; UIAction act; int w; int val; } kThemes[] = {
-                { L"💻 跟随系统", ACT_THEME_AUTO, S(100), 0 },
-                { L"☀️ 浅色明亮", ACT_THEME_LIGHT, S(100), 1 },
-                { L"🌙 深色夜间", ACT_THEME_DARK, S(100), 2 },
-            };
-            for (const auto& item : kThemes) {
-                RECT r = { tx, cy, tx + item.w, cy + S(30) };
-                DrawPill(g, memDC, r, g_cfg.theme == item.val, item.act, item.name, p);
-                RegisterScrollItem(tx, cy, item.w, S(30), item.act, viewportY, viewportBottom);
-                tx += item.w + S(8);
-            }
-            cy += S(36);
-
-            // 5. 候选词数 (单列一行)
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textSecondary);
-            const wchar_t* kLblCand = L"候选词数：";
-            TextOutW(memDC, cx, cy + S(4), kLblCand, (int)wcslen(kLblCand));
-
-            int cnx = cx + S(80);
-            const struct { const wchar_t* name; UIAction act; int w; int val; } kCands[] = {
-                { L"5 项", ACT_CAND_5, S(80), 5 },
-                { L"7 项 (推荐)", ACT_CAND_7, S(110), 7 },
-                { L"9 项", ACT_CAND_9, S(80), 9 },
-            };
-            for (const auto& item : kCands) {
-                RECT r = { cnx, cy, cnx + item.w, cy + S(30) };
-                DrawPill(g, memDC, r, g_cfg.candPerPage == item.val, item.act, item.name, p);
-                RegisterScrollItem(cnx, cy, item.w, S(30), item.act, viewportY, viewportBottom);
-                cnx += item.w + S(8);
-            }
-            cy += S(38);
-
-            // 6. 动效开关 Checkbox (合为一体后，动效手感完全随选中预设绑定，此处仅为主开关)
-            DrawCheckbox(g, cx, cy + S(2), g_cfg.anim, true, ACT_CHK_ANIM, p);
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kAnimTxt = L"开启灵动动态效果 (常驻 60fps 轨道流光/呼吸 + 击键冲量能量叠加；关闭时纯静态)";
-            TextOutW(memDC, cx + S(30), cy + S(2), kAnimTxt, (int)wcslen(kAnimTxt));
-            RegisterScrollItem(cx, cy, kCardW - S(40), S(26), ACT_CHK_ANIM, viewportY, viewportBottom);
-            cy += S(34);
-        }
-        curY = yCard1 + hCard1 + S(14);
-
-        // 卡片二：✍ 输入习惯与拼音模糊音 (充足高度 S(344)，彻底防止选项溢出)
-        int yCard2 = curY;
-        int hCard2 = S(344);
-        DrawCard(g, kPadX, yCard2, kCardW, hCard2, p);
-        {
-            int cx = kPadX + S(20);
-            int cy = yCard2 + S(16);
-
-            SelectObject(memDC, g_fCardTitle);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kC2Title = L"✍  输入习惯与拼音模糊音";
-            DrawSectionTitle(g, memDC, cx, cy, kC2Title, p);
-            cy += S(32);
-
-            // 二元词语联想
-            DrawCheckbox(g, cx, cy + S(2), g_cfg.assoc, true, ACT_CHK_ASSOC, p);
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kAssocTxt = L"启用二元词语联想 (单字/词语上屏后，按 Tab 键可快速补全下一词)";
-            TextOutW(memDC, cx + S(30), cy + S(2), kAssocTxt, (int)wcslen(kAssocTxt));
-            RegisterScrollItem(cx, cy, kCardW - S(40), S(26), ACT_CHK_ASSOC, viewportY, viewportBottom);
-            cy += S(32);
-
-            // 成对标点与光标置中
-            DrawCheckbox(g, cx, cy + S(2), g_cfg.smartPunct, true, ACT_CHK_SMART_PUNCT, p);
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kSmartPunctTxt = L"成对标点智能匹配 (输入“”‘’《》（）【】自动补全并将光标居中)";
-            TextOutW(memDC, cx + S(30), cy + S(2), kSmartPunctTxt, (int)wcslen(kSmartPunctTxt));
-            RegisterScrollItem(cx, cy, kCardW - S(40), S(26), ACT_CHK_SMART_PUNCT, viewportY, viewportBottom);
-            cy += S(34);
-
-            // 分割线
-            Gdiplus::Pen pDiv(ToGdiplusColor(p.divider), 1.0f);
-            g.DrawLine(&pDiv, (float)cx, (float)cy, (float)(kPadX + kCardW - S(20)), (float)cy);
-            cy += S(12);
-
-            // 模糊音总开关与快捷操作
-            DrawCheckbox(g, cx, cy + S(2), g_cfg.fuzzyEnabled, true, ACT_CHK_FUZZY_ENABLE, p);
-            SelectObject(memDC, g_fTextBold);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kFuzzyHead = L"拼音模糊音支持";
-            TextOutW(memDC, cx + S(30), cy + S(2), kFuzzyHead, (int)wcslen(kFuzzyHead));
-            RegisterScrollItem(cx, cy, S(160), S(26), ACT_CHK_FUZZY_ENABLE, viewportY, viewportBottom);
-
-            int fBtnW = S(86);
-            int bx = kPadX + kCardW - S(20) - (fBtnW * 3 + S(16));
-            RECT rRec = { bx, cy - S(2), bx + fBtnW, cy + S(26) };
-            DrawFluentButton(g, memDC, rRec, false, ACT_BTN_FUZZY_REC, L"推荐预设", p);
-            RegisterScrollItem(bx, cy - S(2), fBtnW, S(28), ACT_BTN_FUZZY_REC, viewportY, viewportBottom);
-            bx += fBtnW + S(8);
-
-            RECT rAll = { bx, cy - S(2), bx + fBtnW, cy + S(26) };
-            DrawFluentButton(g, memDC, rAll, false, ACT_BTN_FUZZY_ALL, L"全部勾选", p);
-            RegisterScrollItem(bx, cy - S(2), fBtnW, S(28), ACT_BTN_FUZZY_ALL, viewportY, viewportBottom);
-            bx += fBtnW + S(8);
-
-            RECT rNone = { bx, cy - S(2), bx + fBtnW, cy + S(26) };
-            DrawFluentButton(g, memDC, rNone, false, ACT_BTN_FUZZY_NONE, L"全部清空", p);
-            RegisterScrollItem(bx, cy - S(2), fBtnW, S(28), ACT_BTN_FUZZY_NONE, viewportY, viewportBottom);
-            cy += S(38);
-
-            bool fen = g_cfg.fuzzyEnabled;
-            const struct { const wchar_t* txt; bool* val; UIAction act; } kFuzzies[] = {
-                { L"平翘舌  z ↔ zh", &g_cfg.fuzzy_zh_z, ACT_FUZZY_ZH_Z },
-                { L"平翘舌  c ↔ ch", &g_cfg.fuzzy_ch_c, ACT_FUZZY_CH_C },
-                { L"平翘舌  s ↔ sh", &g_cfg.fuzzy_sh_s, ACT_FUZZY_SH_S },
-                { L"鼻边音  n ↔ l",  &g_cfg.fuzzy_nl,   ACT_FUZZY_NL },
-                { L"前后鼻  an ↔ ang", &g_cfg.fuzzy_an_ang, ACT_FUZZY_AN_ANG },
-                { L"前后鼻  en ↔ eng", &g_cfg.fuzzy_en_eng, ACT_FUZZY_EN_ENG },
-                { L"前后鼻  in ↔ ing", &g_cfg.fuzzy_in_ing, ACT_FUZZY_IN_ING },
-                { L"复合音  ian ↔ iang", &g_cfg.fuzzy_ian_iang, ACT_FUZZY_IAN_IANG },
-                { L"复合音  uan ↔ uang", &g_cfg.fuzzy_uan_uang, ACT_FUZZY_UAN_UANG },
-                { L"唇齿音  f ↔ h",  &g_cfg.fuzzy_fh,   ACT_FUZZY_FH },
-                { L"边卷舌  r ↔ l",  &g_cfg.fuzzy_rl,   ACT_FUZZY_RL },
-            };
-
-            int colW = (kCardW - S(40)) / 3;
-            int rowH = S(32);
-            for (int i = 0; i < 11; ++i) {
-                int col = i % 3;
-                int row = i / 3;
-                int fx = cx + col * colW;
-                int fy = cy + row * rowH;
-
-                DrawCheckbox(g, fx, fy + S(2), *kFuzzies[i].val, fen, kFuzzies[i].act, p);
-                SelectObject(memDC, g_fText);
-                SetTextColor(memDC, fen ? p.textSecondary : p.textTertiary);
-                TextOutW(memDC, fx + S(28), fy + S(2), kFuzzies[i].txt, (int)wcslen(kFuzzies[i].txt));
-                RegisterScrollItem(fx, fy, colW - S(10), rowH, kFuzzies[i].act, viewportY, viewportBottom);
-            }
-        }
-        curY = yCard2 + hCard2 + S(14);
-
-        // 卡片三：📊 词库记忆与数据维护 (充足高度 S(216)，完全包裹所有按钮)
-        int yCard3 = curY;
-        int hCard3 = S(216);
-        DrawCard(g, kPadX, yCard3, kCardW, hCard3, p);
-        {
-            int cx = kPadX + S(20);
-            int cy = yCard3 + S(16);
-
-            SelectObject(memDC, g_fCardTitle);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kC3Title = L"📊  词库记忆与数据维护";
-            DrawSectionTitle(g, memDC, cx, cy, kC3Title, p);
-
-            std::wstring uWordsFile = g_dataDir + L"\\tip_user_words.tsv";
-            std::wstring uBigramsFile = g_dataDir + L"\\tip_user_bigrams.tsv";
-            size_t wCnt = CountTsvLines(uWordsFile);
-            size_t bCnt = CountTsvLines(uBigramsFile);
-
-            wchar_t buf[128];
-            swprintf_s(buf, L"自造词库已记忆：%zu 条词条    二元搭配习惯：%zu 组", wCnt, bCnt);
-            SelectObject(memDC, g_fSmall);
-            SetTextColor(memDC, p.textSecondary);
-            TextOutW(memDC, cx, cy + S(30), buf, (int)wcslen(buf));
-
-            int by1 = cy + S(56);
-            int bW1 = S(230);
-            int bW2 = S(180);
-            int bH = S(34);
-            RECT rImport = { cx, by1, cx + bW1, by1 + bH };
-            DrawFluentButton(g, memDC, rImport, false, ACT_BTN_IMPORT_WORDS, L"📥 导入外部词库 (搜狗/微软)", p);
-            RegisterScrollItem(cx, by1, bW1, bH, ACT_BTN_IMPORT_WORDS, viewportY, viewportBottom);
-
-            RECT rExport = { cx + bW1 + S(16), by1, cx + bW1 + S(16) + bW2, by1 + bH };
-            DrawFluentButton(g, memDC, rExport, false, ACT_BTN_EXPORT_WORDS, L"📤 导出备份我的词库", p);
-            RegisterScrollItem(cx + bW1 + S(16), by1, bW2, bH, ACT_BTN_EXPORT_WORDS, viewportY, viewportBottom);
-
-            int by2 = by1 + S(44);
-            RECT rOpen = { cx, by2, cx + bW2, by2 + bH };
-            DrawFluentButton(g, memDC, rOpen, false, ACT_BTN_OPEN_DIR, L"📁 打开数据目录", p);
-            RegisterScrollItem(cx, by2, bW2, bH, ACT_BTN_OPEN_DIR, viewportY, viewportBottom);
-
-            RECT rClear = { cx + bW2 + S(16), by2, cx + bW2 * 2 + S(16), by2 + bH };
-            DrawFluentButton(g, memDC, rClear, false, ACT_BTN_CLEAR_WORDS, L"🗑 清空用户记忆", p);
-            RegisterScrollItem(cx + bW2 + S(16), by2, bW2, bH, ACT_BTN_CLEAR_WORDS, viewportY, viewportBottom);
-        }
-        curY = yCard3 + hCard3 + S(16);
-
-        int totalH = curY - (viewportY + S(12) - g_scrollY);
-        g_totalContentH = totalH;
-        g_maxScrollY = (std::max)(0, totalH - viewportH + S(24));
-
-    } else {
-        // ---- [Tab 1: 绿色安装与维护页面] ----
-        // 卡片一：系统部署状态与路径
-        int yCard1 = curY;
-        int hCard1 = S(170);
-        DrawCard(g, kPadX, yCard1, kCardW, hCard1, p);
-        {
-            int cx = kPadX + S(20);
-            int cy = yCard1 + S(18);
-
-            SelectObject(memDC, g_fCardTitle);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kC1 = L"📌  输入法部署状态与安装位置";
-            DrawSectionTitle(g, memDC, cx, cy, kC1, p);
-            cy += S(32);
-
-            // 状态指示小圆点与文本
-            float dotR = (float)S(5);
-            float dotX = (float)cx;
-            float dotY = (float)(cy + S(6));
-            Gdiplus::SolidBrush dotBrush(isInstalled ? ToGdiplusColor(p.greenStatus) : Gdiplus::Color(255, 160, 160, 160));
-            g.FillEllipse(&dotBrush, dotX, dotY, dotR * 2, dotR * 2);
-
-            SelectObject(memDC, g_fTextBold);
-            SetTextColor(memDC, isInstalled ? p.greenStatus : p.textSecondary);
-            const wchar_t* statusTxt = isInstalled ? L"输入法已就绪 (已安装至系统并在语言栏生效)" : L"尚未安装到本系统";
-            TextOutW(memDC, cx + S(18), cy + S(1), statusTxt, (int)wcslen(statusTxt));
-            cy += S(28);
-
-            std::wstring dstDir = GetTargetInstallDir();
-            wchar_t bufPath[256];
-            swprintf_s(bufPath, L"部署目标目录：%s", dstDir.c_str());
-            SelectObject(memDC, g_fSmall);
-            SetTextColor(memDC, p.textTertiary);
-            TextOutW(memDC, cx, cy, bufPath, (int)wcslen(bufPath));
-            cy += S(24);
-
-            const wchar_t* tipArch = L"运行架构：Windows x64 原生 TSF TIP | 纯 C++ 零外部依赖 | 冷启动 < 10ms | 内存 < 10MB";
-            TextOutW(memDC, cx, cy, tipArch, (int)wcslen(tipArch));
-        }
-        curY = yCard1 + hCard1 + S(14);
-
-        // 卡片二：核心快捷操作
-        int yCard2 = curY;
-        int hCard2 = S(224);
-        DrawCard(g, kPadX, yCard2, kCardW, hCard2, p);
-        {
-            int cx = kPadX + S(20);
-            int cy = yCard2 + S(18);
-
-            SelectObject(memDC, g_fCardTitle);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kC2 = L"⚡  快捷操作";
-            DrawSectionTitle(g, memDC, cx, cy, kC2, p);
-            cy += S(36);
-
-            int bW = kCardW - S(40);
-            int bH = S(40);
-
-            // ① 一键安装 / 覆盖更新
-            const wchar_t* instTxt = isInstalled ? L"🔄 一键覆盖更新 / 重新部署输入法到系统" : L"🚀 一键安装到系统 (推荐，免命令行便携安装)";
-            RECT rInst = { cx, cy, cx + bW, cy + bH };
-            DrawFluentButton(g, memDC, rInst, true, ACT_SETUP_INSTALL, instTxt, p);
-            RegisterScrollItem(cx, cy, bW, bH, ACT_SETUP_INSTALL, viewportY, viewportBottom);
-            cy += bH + S(12);
-
-            // ② 打开安装目录 & 刷新状态
-            int subW = (bW - S(12)) / 2;
-            RECT rDir = { cx, cy, cx + subW, cy + bH };
-            DrawFluentButton(g, memDC, rDir, false, ACT_SETUP_OPEN_TARGET_DIR, L"📁 打开本地安装目录", p);
-            RegisterScrollItem(cx, cy, subW, bH, ACT_SETUP_OPEN_TARGET_DIR, viewportY, viewportBottom);
-
-            RECT rRef = { cx + subW + S(12), cy, cx + bW, cy + bH };
-            DrawFluentButton(g, memDC, rRef, false, ACT_SETUP_REFRESH, L"🔄 重新检测安装状态", p);
-            RegisterScrollItem(cx + subW + S(12), cy, subW, bH, ACT_SETUP_REFRESH, viewportY, viewportBottom);
-            cy += bH + S(12);
-
-            // ③ 一键安全卸载
-            RECT rUninst = { cx, cy, cx + bW, cy + bH };
-            DrawFluentButton(g, memDC, rUninst, false, ACT_SETUP_UNINSTALL, L"🗑 一键安全卸载 MMfree 输入法", p);
-            RegisterScrollItem(cx, cy, bW, bH, ACT_SETUP_UNINSTALL, viewportY, viewportBottom);
-        }
-        curY = yCard2 + hCard2 + S(14);
-
-        // 卡片三：快捷指引
-        int yCard3 = curY;
-        int hCard3 = S(248);
-        DrawCard(g, kPadX, yCard3, kCardW, hCard3, p);
-        {
-            int cx = kPadX + S(20);
-            int cy = yCard3 + S(18);
-
-            SelectObject(memDC, g_fCardTitle);
-            SetTextColor(memDC, p.textPrimary);
-            const wchar_t* kC3 = L"💡  日常使用与高阶模式速查";
-            DrawSectionTitle(g, memDC, cx, cy, kC3, p);
-            cy += S(32);
-
-            SelectObject(memDC, g_fText);
-            SetTextColor(memDC, p.textSecondary);
-            const wchar_t* tips[] = {
-                L"• 切换输入法：按 Win + 空格 键在已安装的输入法之间自由轮换；",
-                L"• 中英快速切换：单按一次 Shift 键立即在中英文模式间无缝切换；",
-                L"• 智能成对标点：输入 “” ‘’ 《》 （） 【】 自动补全并精准将插入光标置中；",
-                L"• V 模式即时计算：输入 v1+2*3 或 v2^10 或 v((2+3)*4)/(5-3) 即时输出纯数值与完整等式；",
-                L"• V 模式动态日期：输入 vrq (日期)、vsj (时间)、vnow (当前时间戳)、vxq (星期几) 即刻生成；",
-                L"• V 模式大写金额：输入 v1234.56 即刻输出「壹仟贰佰叁拾肆元伍角陆分」。",
-            };
-            for (const auto* t : tips) {
-                TextOutW(memDC, cx, cy, t, (int)wcslen(t));
-                cy += S(28);
-            }
-        }
-        curY = yCard3 + hCard3 + S(16);
-
-        int totalH = curY - (viewportY + S(12) - g_scrollY);
-        g_totalContentH = totalH;
-        g_maxScrollY = (std::max)(0, totalH - viewportH + S(24));
+    if (winW <= 0 || winH <= 0) return;
+    if (g_settingsInitial) { g_settingsView.section = g_curTab == TAB_SETUP ? 3 : 0; g_settingsInitial=false; }
+    mnsettings::Model model;
+    model.preset=IsRetainedStyle(g_cfg.style)?g_cfg.style:17; model.font=g_cfg.fontSize;
+    model.presetName=kPresetNames[model.preset]; model.punctuation=g_cfg.smartPunct;
+    model.installed=CheckIsInstalled(); model.diagnosticActive=imeprivacy::GetDiagnosticsStatus().active;
+    model.diagnosticText=imesettings::DiagnosticLabel(); model.notice=g_settingsNotice;
+    const auto update=g_updates.GetSnapshot();
+    model.automatic=update.automatic;model.updateBusy=update.busy;model.hasRelease=update.hasRelease;
+    model.canOneClickUpdate=update.canOneClick;model.updateDownloading=update.downloading;
+    model.updatePercent=update.downloadPercent;
+    model.updateVersion=mnemosyne::updates::detail::Utf8ToWide(update.version);
+    model.updateSizeText=update.assetSize>0?imesettings::update_detail::FormatBytes(update.assetSize):L"";
+    model.updateNotes=update.releaseNotes;model.updateProgressText=update.progressText;
+    model.repository=update.repository;model.updateText=update.statusText;model.version=Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING);
+    auto& a=model.actions;
+    a.minimize=ACT_WIN_MIN;a.close=ACT_WIN_CLOSE;a.save=ACT_BTN_SAVE;a.fontMenu=ACT_FONT_MENU;
+    a.punctuation=ACT_CHK_SMART_PUNCT;a.manage=ACT_BTN_MANAGE_MEMORY;a.importWords=ACT_BTN_IMPORT_WORDS;
+    a.exportWords=ACT_BTN_EXPORT_WORDS;a.clear=ACT_BTN_CLEAR_WORDS;a.openData=ACT_BTN_OPEN_DIR;
+    a.diagnostic=ACT_BTN_LIMITED_DIAGNOSTICS;a.install=ACT_SETUP_INSTALL;a.uninstall=ACT_SETUP_UNINSTALL;
+    a.refresh=ACT_SETUP_REFRESH;a.openInstall=ACT_SETUP_OPEN_TARGET_DIR;
+    g_settingsView.hover=g_hoverAct;g_settingsView.pressed=g_pressedAct;g_settingsView.scroll=g_scrollY;
+    mnsettings::Render(hdc,winW,winH,g_scale,model,g_settingsView);
+    g_scrollY=g_settingsView.scroll;g_maxScrollY=g_settingsView.maxScroll;
+    g_viewportH=g_settingsView.viewportHeight;g_rcScrollThumb=g_settingsView.thumb;
+    g_items.clear();for(const auto& item:g_settingsView.hits)g_items.push_back({item.rect,static_cast<UIAction>(item.action)});
+    if (!g_repositoryEdit) {
+        g_repositoryEdit=CreateWindowExW(0,L"EDIT",update.repository.c_str(),WS_CHILD|ES_AUTOHSCROLL,
+            0,0,0,0,hWnd,(HMENU)4201,GetModuleHandleW(nullptr),nullptr);
+        if(g_repositoryEdit){g_repositoryProc=(WNDPROC)SetWindowLongPtrW(g_repositoryEdit,GWLP_WNDPROC,(LONG_PTR)RepositoryEditProc);
+            SendMessageW(g_repositoryEdit,EM_SETLIMITTEXT,512,0);
+            SendMessageW(g_repositoryEdit,0x1501,TRUE,(LPARAM)L"github.com/owner/repository");}
     }
-
-    // 视口裁剪复位
-    g.ResetClip();
-
-    // ========================================================
-    // [2] 一体化沉浸式 Sticky Header 顶部栏 (固定于 y: 0 ~ kTopH)
-    // ========================================================
-    {
-        RECT rcHead = { 0, 0, winW, kTopH };
-        HBRUSH brHead = CreateSolidBrush(p.bgWnd);
-        FillRect(memDC, &rcHead, brHead);
-        DeleteObject(brHead);
-
-        Gdiplus::Pen pDiv(ToGdiplusColor(p.divider), 1.0f);
-        g.DrawLine(&pDiv, 0.0f, (float)kTopH, (float)winW, (float)kTopH);
-
-        int btnW = S(48), btnH = S(36);
-        int closeX = winW - btnW;
-        int minX = closeX - btnW;
-
-        // 最小化按钮
-        if (g_hoverAct == ACT_WIN_MIN) {
-            RECT r = { minX, 0, minX + btnW, btnH };
-            HBRUSH br = CreateSolidBrush(p.winBtnHover);
-            FillRect(memDC, &r, br);
-            DeleteObject(br);
-        }
-        Gdiplus::Pen penSym(ToGdiplusColor(p.textPrimary), 1.2f);
-        g.DrawLine(&penSym, (float)(minX + S(19)), (float)(btnH / 2), (float)(minX + btnW - S(19)), (float)(btnH / 2));
-        RegisterItem(minX, 0, btnW, btnH, ACT_WIN_MIN);
-
-        // 关闭按钮
-        if (g_hoverAct == ACT_WIN_CLOSE) {
-            RECT r = { closeX, 0, closeX + btnW, btnH };
-            HBRUSH br = CreateSolidBrush(g_pressedAct == ACT_WIN_CLOSE ? p.winClosePress : p.winCloseHover);
-            FillRect(memDC, &r, br);
-            DeleteObject(br);
-        }
-        Gdiplus::Pen penClose(g_hoverAct == ACT_WIN_CLOSE ? Gdiplus::Color(255, 255, 255, 255) : ToGdiplusColor(p.textPrimary), 1.2f);
-        penClose.SetStartCap(Gdiplus::LineCapRound);
-        penClose.SetEndCap(Gdiplus::LineCapRound);
-        float cxClose = (float)(closeX + btnW / 2);
-        float cyClose = (float)(btnH / 2);
-        float d = (float)S(5);
-        g.DrawLine(&penClose, cxClose - d, cyClose - d, cxClose + d, cyClose + d);
-        g.DrawLine(&penClose, cxClose + d, cyClose - d, cxClose - d, cyClose + d);
-        RegisterItem(closeX, 0, btnW, btnH, ACT_WIN_CLOSE);
-
-        // 左侧 Logo + 标题
-        int iconX = kPadX, iconY = S(14), iconSz = S(40);
-        {
-            Gdiplus::GraphicsPath path;
-            float rad = (float)S(9);
-            float fx = (float)iconX, fy = (float)iconY, fw = (float)iconSz, fh = (float)iconSz;
-            float d = rad * 2.0f;
-            path.AddArc(fx, fy, d, d, 180, 90);
-            path.AddArc(fx + fw - d, fy, d, d, 270, 90);
-            path.AddArc(fx + fw - d, fy + fh - d, d, d, 0, 90);
-            path.AddArc(fx, fy + fh - d, d, d, 90, 90);
-            path.CloseFigure();
-            Gdiplus::LinearGradientBrush br(Gdiplus::RectF(fx, fy, fw, fh),
-                                            ToGdiplusColor(p.accent), ToGdiplusColor(p.accent2), 45.0f);
-            g.FillPath(&br, &path);
-        }
-        SelectObject(memDC, g_fTitle);
-        SetTextColor(memDC, RGB(255, 255, 255));
-        SetBkMode(memDC, TRANSPARENT);
-        RECT rM = { iconX, iconY - S(2), iconX + iconSz, iconY + iconSz };
-        DrawTextW(memDC, L"M", 1, &rM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        SelectObject(memDC, g_fTitle);
-        SetTextColor(memDC, p.textPrimary);
-        const wchar_t* kTitleTxt = L"MMfree 拼音输入法";
-        TextOutW(memDC, iconX + iconSz + S(12), iconY, kTitleTxt, (int)wcslen(kTitleTxt));
-
-        SelectObject(memDC, g_fSubTitle);
-        SetTextColor(memDC, p.textTertiary);
-        const wchar_t* kSubTxt = L"单文件便携绿色版 · MatMul-free 纯 Win32 极客引擎";
-        TextOutW(memDC, iconX + iconSz + S(13), iconY + S(24), kSubTxt, (int)wcslen(kSubTxt));
-
-        // 顶部一体化导航 Tabs（自适应宽度，绝不与左侧标题/右侧窗口按钮重合）
-        int tabH = S(32);
-        int tabY = S(18);
-        int tabRight = minX - S(14);
-        int titleEnd = iconX + iconSz + S(12) + S(300);   // 标题+副标题大致右界
-        int availTabs = tabRight - titleEnd - S(16);
-        int tabW = (availTabs - S(8)) / 2;
-        if (tabW > S(122)) tabW = S(122);
-        if (tabW < S(92)) tabW = S(92);
-        int tab2X = tabRight - tabW;
-        int tab1X = tab2X - S(8) - tabW;
-
-        RECT rTab1 = { tab1X, tabY, tab1X + tabW, tabY + tabH };
-        DrawPill(g, memDC, rTab1, g_curTab == TAB_SETUP, ACT_TAB_SETUP, L"🚀 安装与维护", p);
-        RegisterItem(tab1X, tabY, tabW, tabH, ACT_TAB_SETUP);
-
-        RECT rTab2 = { tab2X, tabY, tab2X + tabW, tabY + tabH };
-        DrawPill(g, memDC, rTab2, g_curTab == TAB_SETTINGS, ACT_TAB_SETTINGS, L"⚙️ 个性化设置", p);
-        RegisterItem(tab2X, tabY, tabW, tabH, ACT_TAB_SETTINGS);
+    if(g_repositoryEdit){
+        SendMessageW(g_repositoryEdit,WM_SETFONT,(WPARAM)g_fText,TRUE);
+        const auto& r=g_settingsView.repositoryRect;const auto& v=g_settingsView.viewport;
+        const bool visible=g_settingsView.section==3 && r.bottom>r.top && r.top>=v.top && r.bottom<=v.bottom;
+        if(visible){SetWindowPos(g_repositoryEdit,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);ShowWindow(g_repositoryEdit,SW_SHOWNA);}
+        else ShowWindow(g_repositoryEdit,SW_HIDE);
     }
+}
 
-    // ========================================================
-    // [3] Sticky Footer 底部固定操作栏 (固定于 y: winH - kBottomH ~ winH)
-    // ========================================================
-    {
-        int by = winH - kBottomH;
-        RECT rcFoot = { 0, by, winW, winH };
-        HBRUSH brFoot = CreateSolidBrush(p.bgWnd);
-        FillRect(memDC, &rcFoot, brFoot);
-        DeleteObject(brFoot);
-
-        Gdiplus::Pen pDiv(ToGdiplusColor(p.divider), 1.0f);
-        g.DrawLine(&pDiv, 0.0f, (float)by, (float)winW, (float)by);
-
-        int btnY = by + S(16);
-        if (g_curTab == TAB_SETTINGS) {
-            int saveW = S(154), saveH = S(40);
-            int saveX = winW - kPadX - saveW;
-            RECT rSave = { saveX, btnY, saveX + saveW, btnY + saveH };
-            DrawFluentButton(g, memDC, rSave, true, ACT_BTN_SAVE, L"保存并应用", p);
-            RegisterItem(saveX, btnY, saveW, saveH, ACT_BTN_SAVE);
-
-            int cancelW = S(96), cancelH = S(40);
-            int cancelX = saveX - cancelW - S(14);
-            RECT rCancel = { cancelX, btnY, cancelX + cancelW, btnY + cancelH };
-            DrawFluentButton(g, memDC, rCancel, false, ACT_BTN_CANCEL, L"退出", p);
-            RegisterItem(cancelX, btnY, cancelW, cancelH, ACT_BTN_CANCEL);
-        } else {
-            int cancelW = S(120), cancelH = S(40);
-            int cancelX = winW - kPadX - cancelW;
-            RECT rCancel = { cancelX, btnY, cancelX + cancelW, btnY + cancelH };
-            DrawFluentButton(g, memDC, rCancel, false, ACT_BTN_CANCEL, L"关闭向导", p);
-            RegisterItem(cancelX, btnY, cancelW, cancelH, ACT_BTN_CANCEL);
-        }
+static void ScheduleUpdatePoll(HWND owner){if(g_updates.GetSnapshot().busy)SetTimer(owner,imesettings::kUpdateRepaintTimer,100,nullptr);}
+static bool HandleApprovedAction(HWND owner,int action){
+    if(action>=mnsettings::NavAppearance&&action<=mnsettings::NavUpdates){
+        mnsettings::ChangeSection(g_settingsView,action);
+        g_curTab=g_settingsView.section==3?TAB_SETUP:TAB_SETTINGS;g_scrollY=0;return true;
     }
-
-    // ========================================================
-    // [4] 精致 Win11 Fluent 细窄滚动条 (仅在内容超出视口时呈现)
-    // ========================================================
-    if (g_maxScrollY > 0) {
-        int trackX = winW - S(9);
-        int trackW = S(5);
-        int trackY = viewportY + S(4);
-        int trackH = viewportH - S(8);
-
-        int thumbH = (std::max)(S(36), (int)((float)viewportH / (float)g_totalContentH * (float)trackH));
-        int thumbY = trackY + (int)((float)g_scrollY / (float)g_maxScrollY * (float)(trackH - thumbH));
-        g_rcScrollThumb = { trackX - S(4), thumbY, trackX + trackW + S(4), thumbY + thumbH };
-
-        BYTE alpha = (g_isDraggingThumb || g_hoverAct == ACT_SCROLL_THUMB) ? 190 : 100;
-        FillRoundRect(g, (float)trackX, (float)thumbY, (float)trackW, (float)thumbH, (float)(trackW / 2.0f),
-                      ToGdiplusColor(p.textTertiary, alpha));
-        RegisterItem(trackX - S(4), thumbY, trackW + S(8), thumbH, ACT_SCROLL_THUMB);
-    } else {
-        g_rcScrollThumb = { 0, 0, 0, 0 };
+    if(action>=mnsettings::PresetBase&&action<mnsettings::PresetBase+(int)_countof(kPresetNames)){
+        const int id=action-mnsettings::PresetBase;if(IsRetainedStyle(id)){g_cfg.style=id;g_settingsNotice=L"预设已选择，保存后生效。";}return true;
     }
-
-    // 双缓冲极速呈现 (彻底防止重影与撕裂)
-    BitBlt(hdc, 0, 0, winW, winH, memDC, 0, 0, SRCCOPY);
-
-    SelectObject(memDC, oldBmp);
-    DeleteObject(memBmp);
-    DeleteDC(memDC);
+    switch(action){
+    case mnsettings::FontMinus:g_cfg.fontSize=(std::max)(14,g_cfg.fontSize-1);break;
+    case mnsettings::FontPlus:g_cfg.fontSize=(std::min)(36,g_cfg.fontSize+1);break;
+    case mnsettings::FontReset:g_cfg.fontSize=14;break;
+    case mnsettings::RepoSave:{
+        wchar_t repository[513]{};if(g_repositoryEdit)GetWindowTextW(g_repositoryEdit,repository,513);
+        if(g_updates.SetRepository(repository)){SetWindowTextW(g_repositoryEdit,g_updates.GetSnapshot().repository.c_str());g_settingsNotice=L"更新仓库已保存。";}
+        else g_settingsNotice=g_updates.GetSnapshot().statusText;
+        return true;
+    }
+    case mnsettings::AutoUpdates:{const auto state=g_updates.GetSnapshot();
+        if(g_updates.SetAutomatic(!state.automatic))g_settingsNotice=L"更新检查偏好已保存。";
+        else g_settingsNotice=g_updates.GetSnapshot().statusText;
+        g_updates.MaybeCheckAutomatic();ScheduleUpdatePoll(owner);return true;}
+    case mnsettings::CheckUpdates:g_updates.CheckNow();ScheduleUpdatePoll(owner);return true;
+    case mnsettings::InstallUpdate:
+        if(g_updates.StartOneClickUpdate()){g_settingsNotice=L"正在后台下载并校验新版安装包…";ScheduleUpdatePoll(owner);}
+        return true;
+    case mnsettings::CancelUpdate:g_updates.CancelDownload();g_settingsNotice=L"已取消下载。";return true;
+    case mnsettings::SkipUpdate:
+        if(g_updates.SkipAvailableVersion())g_settingsNotice=L"已跳过该版本，下次新版发布时再提醒。";
+        return true;
+    case mnsettings::OpenRelease:g_updates.OpenReleasePage(owner);return true;
+    case mnsettings::RepoEdit:if(g_repositoryEdit)SetFocus(g_repositoryEdit);return true;
+    default:return false;
+    }
+    g_settingsNotice=L"字号已调整，保存后生效。";return true;
 }
 
 static UIAction HitTest(int x, int y) {
@@ -1872,12 +1341,15 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_scale < 1.0f) g_scale = 1.0f;
         }
         RecreateFonts();
+        mnbrand::ApplyWindowIcons(hWnd,GetModuleHandleW(nullptr));
         ApplyDwmWindowAttributes(hWnd, IsCurrentDark());
+        g_updates.MaybeCheckAutomatic();ScheduleUpdatePoll(hWnd);
         break;
     }
 
     case WM_DPICHANGED: {
         UINT newDpi = HIWORD(wp);
+        mnbrand::ApplyWindowIcons(hWnd,GetModuleHandleW(nullptr),newDpi);
         g_scale = (float)newDpi / 96.0f;
         RecreateFonts();
         RECT* prc = (RECT*)lp;
@@ -1895,8 +1367,8 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_GETMINMAXINFO: {
         MINMAXINFO* mmi = (MINMAXINFO*)lp;
-        mmi->ptMinTrackSize.x = S(680);
-        mmi->ptMinTrackSize.y = S(500);
+        mmi->ptMinTrackSize.x = S(600);
+        mmi->ptMinTrackSize.y = S(480);
         return 0;
     }
 
@@ -1913,6 +1385,23 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+
+    case WM_KEYDOWN: {
+        if(wp==VK_TAB){mnsettings::CycleFocus(g_settingsView,(GetKeyState(VK_SHIFT)&0x8000)!=0);if(g_settingsView.focus==mnsettings::RepoEdit&&g_repositoryEdit)SetFocus(g_repositoryEdit);InvalidateRect(hWnd,nullptr,FALSE);return 0;}
+        if(wp==VK_NEXT||wp==VK_PRIOR||wp==VK_HOME||wp==VK_END){
+            if(wp==VK_HOME)g_scrollY=0;else if(wp==VK_END)g_scrollY=g_maxScrollY;
+            else g_scrollY=(std::max)(0,(std::min)(g_maxScrollY,g_scrollY+(wp==VK_NEXT?1:-1)*(g_viewportH-S(32))));
+            InvalidateRect(hWnd,nullptr,FALSE);return 0;
+        }
+        const int action=(wp=='S'&&(GetKeyState(VK_CONTROL)&0x8000))?ACT_BTN_SAVE:g_settingsView.focus;
+        if((wp==VK_RETURN||wp==VK_SPACE||(wp=='S'&&(GetKeyState(VK_CONTROL)&0x8000)))&&!(lp&(1LL<<30))){
+            for(const auto& item:g_items)if(item.action==action){const int x=(item.rect.left+item.rect.right)/2,y=(item.rect.top+item.rect.bottom)/2;
+                SendMessageW(hWnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));SendMessageW(hWnd,WM_LBUTTONUP,0,MAKELPARAM(x,y));break;}
+            return 0;
+        }break;
+    }
+    case WM_CTLCOLOREDIT:{SetTextColor((HDC)wp,mnsettings::kInk);SetBkColor((HDC)wp,RGB(255,255,255));return (LRESULT)GetStockObject(WHITE_BRUSH);}
+    case WM_COMMAND:if(LOWORD(wp)==4201&&HIWORD(wp)==0){HandleApprovedAction(hWnd,mnsettings::RepoSave);InvalidateRect(hWnd,nullptr,FALSE);return 0;}break;
 
     case WM_NCCALCSIZE: {
         if (wp == TRUE) return 0;
@@ -1938,7 +1427,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (pt.x > w - b) return HTRIGHT;
 
         if (pt.x >= w - S(100) && pt.y < S(40)) return HTCLIENT;
-        if (pt.y < S(60)) return HTCAPTION;
+        if (pt.y < S(55)) return HTCAPTION;
         return HTCLIENT;
     }
 
@@ -1992,6 +1481,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONDOWN: {
+        SetFocus(hWnd);
         int x = (int)(short)LOWORD(lp);
         int y = (int)(short)HIWORD(lp);
         RECT rcClient;
@@ -2037,6 +1527,8 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_pressedAct = ACT_NONE;
 
         if (trigger != ACT_NONE) {
+            g_settingsView.focus=trigger;
+            if(HandleApprovedAction(hWnd,trigger)){InvalidateRect(hWnd,nullptr,FALSE);return 0;}
             switch (trigger) {
             case ACT_WIN_MIN:
                 ShowWindow(hWnd, SW_MINIMIZE);
@@ -2058,6 +1550,11 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
                 break;
 
             // 风格预设：内部 id 0–13 与网页一致（显示编号 1–14）
+case ACT_STYLE_MENU: {HMENU popup=CreatePopupMenu();for(int i=0;i<(int)_countof(kPresetNames);i++)if(IsRetainedStyle(i))AppendMenuW(popup,MF_STRING|(g_cfg.style==i+(0)?MF_CHECKED:0),i+1,kPresetNames[i]);POINT pt;GetCursorPos(&pt);int choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,hWnd,nullptr);DestroyMenu(popup);if(choice)g_cfg.style=choice-1+(0);break;}
+case ACT_SLIDE_MENU: {HMENU popup=CreatePopupMenu();for(int i=0;i<11;i++)AppendMenuW(popup,MF_STRING|(g_cfg.uiSlide==i+(-1)?MF_CHECKED:0),i+1,kslideNames[i]);POINT pt;GetCursorPos(&pt);int choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,hWnd,nullptr);DestroyMenu(popup);if(choice)g_cfg.uiSlide=choice-1+(-1);break;}
+case ACT_DYNAMIC_MENU: {HMENU popup=CreatePopupMenu();for(int i=0;i<19;i++)AppendMenuW(popup,MF_STRING|(g_cfg.uiDynamic==i+(-1)?MF_CHECKED:0),i+1,kdynamicNames[i]);POINT pt;GetCursorPos(&pt);int choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,hWnd,nullptr);DestroyMenu(popup);if(choice)g_cfg.uiDynamic=choice-1+(-1);break;}
+case ACT_PAGE_MENU: {HMENU popup=CreatePopupMenu();for(int i=0;i<10;i++)AppendMenuW(popup,MF_STRING|(g_cfg.uiPage==i+(-1)?MF_CHECKED:0),i+1,kpageFxNames[i]);POINT pt;GetCursorPos(&pt);int choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,hWnd,nullptr);DestroyMenu(popup);if(choice)g_cfg.uiPage=choice-1+(-1);break;}
+
             case ACT_STYLE_0: g_cfg.style = 0; break;
             case ACT_STYLE_1: g_cfg.style = 1; break;
             case ACT_STYLE_2: g_cfg.style = 2; break;
@@ -2090,6 +1587,13 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
             case ACT_CAND_7: g_cfg.candPerPage = 7; break;
             case ACT_CAND_9: g_cfg.candPerPage = 9; break;
 
+            case ACT_FONT_MENU: {
+                HMENU popup=CreatePopupMenu();
+                for(int size=14;size<=36;size++){std::wstring label=std::to_wstring(size)+L" px";AppendMenuW(popup,MF_STRING|(g_cfg.fontSize==size?MF_CHECKED:0),size,label.c_str());}
+                POINT pt;GetCursorPos(&pt);int choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,hWnd,nullptr);DestroyMenu(popup);
+                if(choice>=14&&choice<=36)g_cfg.fontSize=choice;
+                break;
+            }
             case ACT_FONT_22: g_cfg.fontSize = 22; break;
             case ACT_FONT_25: g_cfg.fontSize = 25; break;
             case ACT_FONT_29: g_cfg.fontSize = 29; break;
@@ -2103,40 +1607,6 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
             case ACT_ANIM_PRESET_2: g_cfg.animPreset = 2; break;
             case ACT_ANIM_PRESET_3: g_cfg.animPreset = 3; break;
             case ACT_CHK_SMART_PUNCT: g_cfg.smartPunct = !g_cfg.smartPunct; break;
-            case ACT_CHK_ASSOC: g_cfg.assoc = !g_cfg.assoc; break;
-            case ACT_CHK_FUZZY_ENABLE: g_cfg.fuzzyEnabled = !g_cfg.fuzzyEnabled; break;
-
-            case ACT_BTN_FUZZY_REC:
-                g_cfg.fuzzy_zh_z = g_cfg.fuzzy_ch_c = g_cfg.fuzzy_sh_s = g_cfg.fuzzy_nl = true;
-                g_cfg.fuzzy_an_ang = g_cfg.fuzzy_en_eng = g_cfg.fuzzy_in_ing = true;
-                g_cfg.fuzzy_ian_iang = g_cfg.fuzzy_uan_uang = true;
-                g_cfg.fuzzy_fh = g_cfg.fuzzy_rl = false;
-                break;
-
-            case ACT_BTN_FUZZY_ALL:
-                g_cfg.fuzzy_zh_z = g_cfg.fuzzy_ch_c = g_cfg.fuzzy_sh_s = g_cfg.fuzzy_nl = true;
-                g_cfg.fuzzy_an_ang = g_cfg.fuzzy_en_eng = g_cfg.fuzzy_in_ing = true;
-                g_cfg.fuzzy_ian_iang = g_cfg.fuzzy_uan_uang = g_cfg.fuzzy_fh = g_cfg.fuzzy_rl = true;
-                break;
-
-            case ACT_BTN_FUZZY_NONE:
-                g_cfg.fuzzy_zh_z = g_cfg.fuzzy_ch_c = g_cfg.fuzzy_sh_s = g_cfg.fuzzy_nl = false;
-                g_cfg.fuzzy_an_ang = g_cfg.fuzzy_en_eng = g_cfg.fuzzy_in_ing = false;
-                g_cfg.fuzzy_ian_iang = g_cfg.fuzzy_uan_uang = g_cfg.fuzzy_fh = g_cfg.fuzzy_rl = false;
-                break;
-
-            case ACT_FUZZY_ZH_Z: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_zh_z = !g_cfg.fuzzy_zh_z; break;
-            case ACT_FUZZY_CH_C: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_ch_c = !g_cfg.fuzzy_ch_c; break;
-            case ACT_FUZZY_SH_S: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_sh_s = !g_cfg.fuzzy_sh_s; break;
-            case ACT_FUZZY_NL: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_nl = !g_cfg.fuzzy_nl; break;
-            case ACT_FUZZY_AN_ANG: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_an_ang = !g_cfg.fuzzy_an_ang; break;
-            case ACT_FUZZY_EN_ENG: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_en_eng = !g_cfg.fuzzy_en_eng; break;
-            case ACT_FUZZY_IN_ING: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_in_ing = !g_cfg.fuzzy_in_ing; break;
-            case ACT_FUZZY_IAN_IANG: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_ian_iang = !g_cfg.fuzzy_ian_iang; break;
-            case ACT_FUZZY_UAN_UANG: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_uan_uang = !g_cfg.fuzzy_uan_uang; break;
-            case ACT_FUZZY_FH: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_fh = !g_cfg.fuzzy_fh; break;
-            case ACT_FUZZY_RL: if (g_cfg.fuzzyEnabled) g_cfg.fuzzy_rl = !g_cfg.fuzzy_rl; break;
-
             case ACT_BTN_IMPORT_WORDS:
                 DoImportUserWords(hWnd);
                 break;
@@ -2145,24 +1615,39 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
                 DoExportUserWords(hWnd);
                 break;
 
+            case ACT_BTN_LIMITED_DIAGNOSTICS:
+                imesettings::ToggleDiagnostics(hWnd);
+                break;
+
+            case ACT_BTN_MANAGE_MEMORY:
+                imemanager::Open(hWnd, g_dataDir);
+                break;
+
             case ACT_BTN_OPEN_DIR:
                 ShellExecuteW(hWnd, L"open", g_dataDir.c_str(), NULL, NULL, SW_SHOWNORMAL);
                 break;
 
             case ACT_BTN_CLEAR_WORDS:
-                if (MessageBoxW(hWnd, L"确定要清空所有已记忆的自造词和二元搭配习惯吗？此操作不可逆！",
+                if (MessageBoxW(hWnd, L"将先备份，再清空已记忆的词条、选词排序和词语搭配。是否继续？",
                                 L"清空确认", MB_YESNO | MB_ICONWARNING) == IDYES) {
-                    DeleteFileW((g_dataDir + L"\\tip_user_words.tsv").c_str());
-                    DeleteFileW((g_dataDir + L"\\tip_user_bigrams.tsv").c_str());
-                    MessageBoxW(hWnd, L"用户词库已清空！", L"提示", MB_OK | MB_ICONINFORMATION);
+                    std::vector<std::string> failed;
+                    std::string backup;
+                    const bool cleared = imesettings::BackupAndClearLocalMemory(WideToUtf8(g_dataDir), &backup, &failed);
+                    imesettings::NotifyMemoryReload();
+                    if (cleared) {
+                        const auto notice = L"本地记忆已备份并清空。备份目录：\n" + Utf8ToWide(backup);
+                        MessageBoxW(hWnd, notice.c_str(), L"提示", MB_OK | MB_ICONINFORMATION);
+                    } else {
+                        std::wstring detail = L"备份或清空未能全部完成，请查看以下项目并稍后重试：";
+                        for (const auto& name : failed) detail += L"\n" + Utf8ToWide(name);
+                        MessageBoxW(hWnd, detail.c_str(), L"清空未完成", MB_OK | MB_ICONWARNING);
+                    }
                 }
                 break;
 
             case ACT_BTN_SAVE:
                 if (SaveConfig()) {
-                    MessageBoxW(hWnd, L"设置已成功保存并立即生效！\n（支持热重载，无需重启正在打字的程序）",
-                                L"保存成功", MB_OK | MB_ICONINFORMATION);
-                    DestroyWindow(hWnd);
+                    g_settingsNotice=L"设置已保存。候选窗将读取新设置。";
                 } else {
                     MessageBoxW(hWnd, L"保存配置文件失败，请检查写入权限！", L"错误", MB_OK | MB_ICONERROR);
                 }
@@ -2173,12 +1658,18 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
                 DoInstallIME(hWnd);
                 break;
 
-            case ACT_SETUP_UNINSTALL:
-                DoUninstallIME(hWnd);
+            case ACT_SETUP_UNINSTALL: {
+                std::wstring uninst = GetActualProgramInstallDir() + L"\\Uninstall.exe";
+                if (GetFileAttributesW(uninst.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    ShellExecuteW(hWnd, L"open", uninst.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                } else {
+                    DoUninstallIME(hWnd);
+                }
                 break;
+            }
 
             case ACT_SETUP_OPEN_TARGET_DIR:
-                ShellExecuteW(hWnd, L"open", GetTargetInstallDir().c_str(), NULL, NULL, SW_SHOWNORMAL);
+                ShellExecuteW(hWnd, L"open", GetActualProgramInstallDir().c_str(), NULL, NULL, SW_SHOWNORMAL);
                 break;
 
             case ACT_SETUP_REFRESH:
@@ -2192,7 +1683,32 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
+    case WM_TIMER:
+        if(wp==imesettings::kUpdateRepaintTimer){
+            const bool stillBusy=g_updates.Poll(hWnd);
+            std::wstring readyPath;
+            if(g_updates.TakeReadyInstaller(readyPath)){
+                KillTimer(hWnd,imesettings::kUpdateRepaintTimer);
+                if(imesettings::UpdateController::LaunchDownloadedInstaller(hWnd,readyPath,true)){
+                    DestroyWindow(hWnd);
+                }else{
+                    g_updates.NotifyLaunchCancelled();
+                    g_settingsNotice=L"已取消管理员授权，可随时重新点击「立即更新」。";
+                    InvalidateRect(hWnd,nullptr,FALSE);
+                }
+                return 0;
+            }
+            if(!stillBusy)KillTimer(hWnd,imesettings::kUpdateRepaintTimer);
+            return 0;
+        }
+        if (imesettings::DiagnosticTimer(hWnd, wp)) return 0;
+        break;
+
     case WM_DESTROY:
+        mnbrand::ReleaseWindowIcons(hWnd);
+        g_updates.Shutdown();KillTimer(hWnd,imesettings::kUpdateRepaintTimer);
+        mnsettings::ClearAssets();g_repositoryEdit=nullptr;
+        KillTimer(hWnd, imesettings::kDiagnosticRepaintTimer);
         if (g_fTitle) DeleteObject(g_fTitle);
         if (g_fSubTitle) DeleteObject(g_fSubTitle);
         if (g_fCardTitle) DeleteObject(g_fCardTitle);
@@ -2211,7 +1727,27 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
-    if (pCmdLine) {
+    const bool memoryMode = pCmdLine && wcsstr(pCmdLine, L"/memory");
+    bool updatePromptMode = false;
+    std::wstring promptPreviewState, promptPreviewPng;
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argv) {
+            for (int i = 1; i < argc; ++i) {
+                if (_wcsicmp(argv[i], L"/update-prompt") == 0) {
+                    updatePromptMode = true;
+                } else if (_wcsicmp(argv[i], L"/update-prompt-preview") == 0 && i + 2 < argc) {
+                    updatePromptMode = true;
+                    promptPreviewState = argv[i + 1];
+                    promptPreviewPng = argv[i + 2];
+                    i += 2;
+                }
+            }
+            LocalFree(argv);
+        }
+    }
+    if (pCmdLine && !updatePromptMode) {
         if (wcsstr(pCmdLine, L"/install")) {
             DoInstallIME(NULL);
             return 0;
@@ -2223,7 +1759,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
         } else if (wcsstr(pCmdLine, L"/settings")) {
             g_curTab = TAB_SETTINGS;
         }
-    } else {
+    } else if (!updatePromptMode) {
         // 无命令行参数（直接双击单文件安装器），默认呈现【安装与维护向导】
         g_curTab = TAB_SETUP;
     }
@@ -2235,7 +1771,24 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
         if (pSetDpi) pSetDpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
+    if (updatePromptMode && !promptPreviewState.empty()) {
+        return nemesis_update_ui::RunUpdatePromptWindow(hInstance, g_updates, promptPreviewState, promptPreviewPng);
+    }
+
     LoadConfig();
+    g_updates.Initialize(g_iniPath, MNEMOSYNE_FILE_VERSION_STRING, MNEMOSYNE_DEFAULT_UPDATE_REPO, true);
+    if (updatePromptMode) {
+        return nemesis_update_ui::RunUpdatePromptWindow(hInstance, g_updates);
+    }
+    if (memoryMode) {
+        HWND memory = imemanager::Open(nullptr, g_dataDir, true);
+        if (!memory) return 1;
+        MSG message;
+        while (GetMessageW(&message, nullptr, 0, 0)) {
+            if (!IsDialogMessageW(memory, &message)) { TranslateMessage(&message); DispatchMessageW(&message); }
+        }
+        return (int)message.wParam;
+    }
 
     ULONG_PTR token;
     Gdiplus::GdiplusStartupInput gsi;
@@ -2246,13 +1799,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
+    wc.hIcon = LoadIconW(hInstance,MAKEINTRESOURCEW(mnbrand::kApplicationIcon));
+    wc.hIconSm = (HICON)LoadImageW(hInstance,MAKEINTRESOURCEW(mnbrand::kApplicationIcon),IMAGE_ICON,16,16,LR_SHARED);
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)GetStockObject(NULL_BRUSH);
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
 
-    int baseW = 800;
-    int baseH = 680;
+    int baseW = 980;
+    int baseH = 760;
     RECT rcWork = { 0 };
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcWork, 0);
     int workW = rcWork.right - rcWork.left;
@@ -2269,7 +1824,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
     HWND hWnd = CreateWindowExW(
         WS_EX_APPWINDOW,
         kClass,
-        L"MMfree 拼音输入法管理中心",
+        L"Nemesis 输入法设置中心",
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
         x, y, winInitW, winInitH,
         NULL, NULL, hInstance, NULL
@@ -2298,6 +1853,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
+        if (imemanager::HandleMessage(msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

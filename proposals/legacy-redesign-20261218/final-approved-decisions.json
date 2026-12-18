@@ -1,0 +1,16 @@
+{
+  "releaseTag": "2026.12.18.2 / nemesis-legacy-redesign-1",
+  "finalizedAt": "2026-12-18T06:12:50Z",
+  "formalPresetCountAfter": 16,
+  "decisions": [
+    { "id": 8, "name": "字符故障", "oldName": "赛博终端", "action": "replace", "approvedVariant": "letterglitch-8", "round": 3, "note": "Pure React Bits LetterGlitch (#2b4539/#61dca3/#61b3dc smooth RGB grid + center/outer vignette)" },
+    { "id": 10, "name": "分形脉冲", "oldName": "分形脉冲·浅底", "action": "upgrade", "approvedVariant": "fractal-light-silk", "round": 1, "note": "WebGL2 Iridescent Silk flowing pearl iridescence + glass highlight pill" },
+    { "id": 11, "name": "液态玻璃", "oldName": "分形脉冲·深底", "action": "replace", "approvedVariant": "ios27-webgl2-glass", "round": 5, "params": { "thickness": 20, "ior": 1.42, "dispersion": 7.0, "frost": 0.70, "darkEdge": 0.58, "fresnel": 0.22, "glare": 0.90, "glareAngle": -0.785 }, "note": "True 32-bit float multi-pass WebGL2 physical Apple iOS 26/27 Liquid Glass wired to live desktop capture" },
+    { "id": 17, "name": "酸性切片", "oldName": "酸性切片", "action": "keep_old", "approvedVariant": "approved-acid-original", "round": 3, "note": "Kept 100% untouched per user verdict" },
+    { "id": 18, "name": "波普艺术", "oldName": "波普艺术", "action": "replace", "approvedVariant": "pop-18b-silkscreen", "round": 2, "note": "Andy Warhol Silkscreen Pop with diagonal squeegee ink-wipe" },
+    { "id": 19, "name": "合成波", "oldName": "合成波", "action": "upgrade", "approvedVariant": "synth-19a-hyperspeed", "round": 2, "note": "3D tracking perspective grid + sliced Outrun sun + Hyperspeed stars + pure grid-line pulses" },
+    { "id": 21, "name": "电光脉冲", "oldName": "电光脉冲", "action": "retire_drop", "fallbackId": 8, "round": 4, "note": "Retired per user note: 直接淘汰不用这个皮肤了; legacy style=21 falls back cleanly" },
+    { "id": 28, "name": "电子墨水屏", "oldName": "电子墨水屏", "action": "upgrade", "approvedVariant": "eink-28a-remarkable", "round": 2, "note": "reMarkable Paper Pro hardware bezel + Gallery-3 vermilion rule + authentic electrophoretic polarity flash & Bayer dither" },
+    { "id": 29, "name": "瑞士网格", "oldName": "瑞士网格", "action": "upgrade", "approvedVariant": "swiss-kinetic-grid", "round": 1, "note": "Swiss Kinetic Grid with live coordinate crosshairs & Swiss red tag" }
+  ]
+}

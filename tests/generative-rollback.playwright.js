@@ -19,7 +19,7 @@ async (page) => {
         return out;
       }));
       samples.at(-1).motion=motion;
-      if(file==='cand_web.html')await page.screenshot({path:`C:/Users/24122/Desktop/输入法/artifacts/restored-${style}-${dark?'dark':'light'}.png`,clip:{x:0,y:0,width:Math.ceil(samples[1]['#stage'].width),height:Math.ceil(samples[1]['#stage'].height)}});
+      if(file==='cand_web.html')await page.screenshot({path:`artifacts/restored-${style}-${dark?'dark':'light'}.png`,clip:{x:0,y:0,width:Math.ceil(samples[1]['#stage'].width),height:Math.ceil(samples[1]['#stage'].height)}});
     }
     const differences=[];
     for(const selector of Object.keys(samples[0]))if(JSON.stringify(samples[0][selector])!==JSON.stringify(samples[1][selector]))differences.push(selector);

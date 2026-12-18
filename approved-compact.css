@@ -1,0 +1,9 @@
+/* User-approved native-size-review: compact default, preserve material/effects. */
+body.lab-composed .ime-card.ime-card{padding:3px 10px!important;gap:5px!important;min-height:34px!important}
+body.lab-composed .ime-card.ime-card .cand-list{gap:4px!important;align-items:center!important}
+body.lab-composed .ime-card.ime-card .cand-item{padding:3px 7px!important;gap:4px!important;min-height:0!important;line-height:max(20px,calc(var(--cand-font-size,14px)*1.2))!important}
+body.lab-composed .ime-card.ime-card .cand-word,body.lab-composed .ime-card.ime-card .cand-text{line-height:max(20px,calc(var(--cand-font-size,14px)*1.2))!important}
+body.lab-composed .ime-card.ime-card .cand-idx,body.lab-composed .ime-card.ime-card #cand-pager{font-size:12px!important;line-height:20px!important}
+.micro-page-button{height:24px!important;width:20px!important}
+body.lab-composed .ime-card.ime-card[data-look=acid]{--cut-x:12px;--cut-y:9.428571px}
+body.lab-composed .ime-card.ime-card[data-look=s32-r2]{padding-block:1px!important;min-height:28px!important}

@@ -1,4 +1,4 @@
-// PinyinEngine.h - 拼音纠错引擎（§二十一 移植对照清单的 C++ 实现）
+﻿// PinyinEngine.h - 拼音纠错引擎（§二十一 移植对照清单的 C++ 实现）
 // 手写实现；常量与规则逐项照抄交接文档 §二十一，未复制任何 GPL 代码。
 #pragma once
 
@@ -6,6 +6,7 @@
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
+#include "LocalMemoryStore.h"
 
 namespace py {
 
@@ -14,6 +15,7 @@ struct NCand {
     std::string pinyin;
     int cost;
     int kind = 0;      // 0=普通解析；1=简拼/混拼（视为精确，不按模糊降级）
+    bool faithful = false; // 无损全拼或有效简拼；不受用户学习分数影响
 };
 
 // DP 状态
@@ -52,11 +54,19 @@ public:
     std::vector<NCand> Correct(const std::string& raw, int nbest = 24);
 
     // 学习表：选中即加分（复刻 dict_user_fuzzy_choice 思想）
-    // 加固（2026-09-25）：Learn 同时追加"本宿主增量日志"，Save 执行"读-合并-原子回写"
-    void Learn(const std::string& rawInput, const std::string& chosenSeq);
+    // Record only queues memory; idle Save performs durable transactions.
+    void Learn(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection = true);
+    memory::Receipt LearnWithReceipt(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection = true);
+    bool CanUndoReceipt(const memory::Receipt& receipt) const;
+    bool UndoReceipt(const memory::Receipt& receipt);
+    void UndoLearn(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection = true);
+    bool ClearMemory();
     bool Save(const std::string& path);
+    bool Export(const std::string& path) const;
     bool Load(const std::string& path);
-    int PendingLearn() const { return _pending; }      // 自上次落盘以来的增量
+    int PendingLearn() const { return _memory.Pending(); } // unacknowledged local events
+    memory::Store MemorySnapshot() const { return _memory.CopyForIO(); }
+    bool AdoptMemorySnapshot(const memory::Store& saved);
     size_t EntryCount() const { return mem_.size(); }
 
     size_t SyllableCount() const { return syl_.size(); }
@@ -67,10 +77,9 @@ private:
     std::unordered_map<std::string, int> freq_;
     // key -> (display -> (count, last_used))
     std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int, double>>> mem_;
-    std::string _journalPath;    // <学习表>.<pid>.journal
-    int _pending = 0;            // 已写入 journal、尚未并入 TSV 的条数
-
-    void AppendJournal(const std::string& key, const std::string& display);
+    memory::Store _memory{2};
+    void SyncMemory();
+    void RecordMemory(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection, int delta);
 
     void BuildSyllables();
     std::vector<State> Hunpin(const std::string& key) const;   // 混拼（部分缩写）

@@ -1,8 +1,9 @@
-// CscLog.h - 上屏文本日志 + 学习闸门（CSC 纠错接入用；TIP 与自测同源）
-// 热路径只做一次 Win32 追加（零 CRT stdio），异常一律吞掉，不阻塞输入。
+// CscLog.h - legacy CSC compatibility + local learning decision helpers.
+// Raw committed-text transport is retired: Commit/CommitSeq never write files,
+// and return no sequence token. Personal learning does not depend on this channel.
+// Existing read-only legacy receipt helpers remain source-compatible.
 //
-// 协议（全部落在 DLL 同目录，助手进程 csc_tray 负责另一端）：
-//   tip_csc.log        发送：每行 "pid-seq\tticks\t文本(UTF-8)"（Commit/CommitSeq 追加）
+// Retired helper protocol (not populated by this input method):
 //   tip_csc_beat.txt   心跳：助手每次轮询刷新 mtime（AssistantAlive 判活用）
 //   tip_csc_res.txt    回执：每行 "pid-seq\tticks\tOK|NG"（WaitVerdict 认领）
 //   tip_csc_block.tsv  黑名单：曾被判为错串的**上屏文本**（IsBlockedText 查询）
@@ -12,11 +13,11 @@
 
 namespace csc {
 
-// 把已确认文本追加到 <dllDir>\tip_csc.log，并回填本条 seq / ticks（供回执认领）
+// Compatibility no-op. Clears seqOut/ticksOut and returns false; never writes text.
 bool CommitSeq(const std::wstring& dllDir, const std::wstring& text,
                std::string* seqOut, std::string* ticksOut);
 
-// 只追加，不要回执（等价于 CommitSeq 忽略输出）
+// Compatibility no-op, equivalent to CommitSeq without output arguments.
 void Commit(const std::wstring& dllDir, const std::wstring& text);
 
 // 助手是否活着：tip_csc_beat.txt 的 mtime 在 maxAgeMs 内

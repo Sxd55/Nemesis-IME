@@ -1,0 +1,28 @@
+/* 2026-12-16 用户审核留用（proposals/ui-round-20261215/review-round-1.json）：
+   28 电子墨水屏（U3）、29 瑞士网格（U5）。造型以独立效果图为准，紧凑尺寸、不绘制拼音。 */
+
+/* ===== 28 电子墨水屏：暖灰电子纸颗粒 + 宋体 + 窄黑边框；选中瞬时反白，翻页整屏刷新闪一次 ===== */
+.lab-new[data-look=eink]{--bg:radial-gradient(circle at 30% 20%,#efeee8,#e3e1d9);--fg:#141414;--idx:#6a6a66;--hbg:#141414;--hfg:#efeee8;
+  --r:4px;--hr:2px;--bw:0px;--hsh:none;--sh:0 0 0 5px #2b2b2d,0 0 0 6px #444,0 8px 18px rgba(0,0,0,.35)}
+.lab-new[data-look=eink]::before{inset:0;border-radius:inherit;opacity:.35;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .18 0'/%3E%3C/filter%3E%3Crect width='80' height='80' filter='url(%23n)'/%3E%3C/svg%3E")}
+.lab-new[data-look=eink]::after{inset:0;border-radius:inherit;opacity:0;z-index:5}
+.lab-new[data-look=eink].eink-refresh::after{animation:ime-eink-flash .22s steps(3) both}
+@keyframes ime-eink-flash{0%{opacity:1;background:#141414}50%{opacity:1;background:#efeee8}100%{opacity:0}}
+.lab-new[data-look=eink] .cand-item,.lab-new[data-look=eink] .cand-item *{transition:none!important}
+.lab-new[data-look=eink] .cand-text{font-family:"SimSun","Songti SC",serif;font-weight:600}
+.lab-new[data-look=eink] .cand-idx{font-family:Georgia,serif;opacity:.7}
+.lab-new[data-look=eink] #cand-pager{font-family:Georgia,serif;color:#3a3a38}
+
+/* ===== 29 瑞士网格：白底黑粗体、红色上标序号、红色硬投影、红色大页码；选中黑块硬切 ===== */
+.lab-new[data-look=swiss]{--bg:#fff;--fg:#111;--idx:#e30613;--hbg:#111;--hfg:#fff;--r:0px;--hr:0px;--bw:1px;--bd:#111;
+  --hsh:none;--sh:6px 6px 0 #e30613}
+.lab-new[data-look=swiss]::before,.lab-new[data-look=swiss]::after{display:none}
+.lab-new[data-look=swiss] .cand-item{align-items:flex-start}
+.lab-new[data-look=swiss] .cand-idx{font:700 10px/1 "Helvetica Neue",Arial,sans-serif;color:var(--idx);opacity:1;align-self:flex-start;position:relative;top:-2px}
+.lab-new[data-look=swiss] .cand-item.active .cand-idx{color:#ff4d55}
+.lab-new[data-look=swiss] .cand-text{font-weight:700;letter-spacing:-.01em}
+.lab-new[data-look=swiss] #cand-pager{font:700 16px/1 "Helvetica Neue",Arial,sans-serif;color:#e30613;letter-spacing:-.04em;
+  border-left:2px solid #111;padding-left:8px;opacity:1}
+
+@media(prefers-reduced-motion:reduce){.lab-new[data-look=eink].eink-refresh::after{animation:none}}

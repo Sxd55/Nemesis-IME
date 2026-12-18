@@ -1,13 +1,25 @@
 // TextService.cpp - TIP 主体实现（全拼 -> 引擎 -> 候选窗 -> 上屏）
 #include "TextService.h"
+#include "ime-punctuation.h"
+#include "typing-policy.h"
+#include "editable-context.h"
+#include "InputModeIndicator.h"
+#include "learning-privacy.h"
 #include "CscLog.h"
+#include "diagnostic-privacy.h"
 #include "PunctMap.h"
+#include "VMode.h"
 #include "LicenseCheck.h"
+#include "ClipboardHistory.h"
 
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <future>
+#include <memory>
+#include <chrono>
 #include <string>
 #include <strsafe.h>
 
@@ -25,23 +37,17 @@ extern const CLSID CLSID_TextService =
 extern const GUID GUID_TEXTSERVICE_PROFILE =
 { 0x9F28DB9E, 0x83AB, 0x4B36, { 0x86, 0xC5, 0x89, 0xCC, 0x5C, 0x01, 0xF5, 0x8E } };
 
-extern const WCHAR TIP_DESCRIPTION[] = L"MMfree TSF TIP (pinyin)";
-extern const WCHAR TIP_PROFILE_DESC[] = L"MMfree \u62fc\u97f3\u8f93\u5165\u6cd5";
+extern const WCHAR TIP_DESCRIPTION[] = L"Nemesis input method";
+extern const WCHAR TIP_PROFILE_DESC[] = L"Nemesis \u8f93\u5165\u6cd5";
 
 // 每页候选数见 py::kCandPerPage（候选窗与 TIP 共用同一常量，避免两处漂移）
 // 对齐微软拼音：总候选容量扩充至 15 页（最多 105+ 项），源源不断支持翻多页挑字
 static const int kMaxPages = 15;   // 最多 15 页（数字键 1-7/1-9 自由翻页）
 
-// ---------------- 调试埋点（TIP_DEBUG=1 才写日志，默认关闭） ----------------
+// Metadata diagnostics only. Legacy TIP_DEBUG/keylog cannot enable raw logging.
 static bool TipDebugOn()
 {
-    static int on = -1;
-    if (on < 0) {
-        char v[8] = { 0 };
-        DWORD n = GetEnvironmentVariableA("TIP_DEBUG", v, sizeof(v));
-        on = (n > 0 && v[0] == '1') ? 1 : 0;
-    }
-    return on == 1;
+    return imeprivacy::DiagnosticsEnabled();
 }
 
 static std::string Utf8Of(const std::wstring& w)
@@ -53,47 +59,57 @@ static std::string Utf8Of(const std::wstring& w)
     return s;
 }
 
-// 日志落在 DLL 同目录 tip_debug.log（含 DLL 实际路径，便于识别宿主加载的是哪份映像）。
-// force=true 时不受 TIP_DEBUG 开关限制（加载结果/错误一律落盘）。
-// P0：全部走 Win32（CreateFileW/WriteFile），不使用任何 CRT stdio / 参数校验路径；异常一律吞掉。
+static const void* CanonicalContextKey(ITfContext* ctx)
+{
+    if (!ctx) return nullptr;
+    IUnknown* u = nullptr;
+    ctx->QueryInterface(IID_IUnknown, (void**)&u);
+    const void* key = u;
+    if (u) u->Release();
+    return key;
+}
+
+// 校验 TSF/Win32 返回的插入符屏幕矩形是否可信：
+// 拒绝全零 {0,0,0,0}、最小化假坐标（如 -32000）、反向矩形、异常高度或不在任何显示器范围内的脏值。
+static bool IsPlausibleScreenCaretRect(const RECT& rc)
+{
+    if (rc.left == 0 && rc.top == 0 && rc.right == 0 && rc.bottom == 0) return false;
+    if (rc.right < rc.left || rc.bottom < rc.top) return false;
+    if (rc.left < -16000 || rc.top < -16000 || rc.right > 32000 || rc.bottom > 32000) return false;
+    if (rc.bottom - rc.top > 1000 || rc.right - rc.left > 8000) return false;
+    RECT probe = {
+        rc.left,
+        rc.top,
+        rc.right > rc.left ? rc.right : rc.left + 1,
+        rc.bottom > rc.top ? rc.bottom : rc.top + 1
+    };
+    return MonitorFromRect(&probe, MONITOR_DEFAULTTONULL) != nullptr;
+}
+
+static RECT NormalizeCaretRect(RECT rc)
+{
+    if (rc.bottom <= rc.top) rc.bottom = rc.top + 18;
+    return rc;
+}
+
+static bool SameContext(ITfContext* left, ITfContext* right)
+{
+    if (!left || !right) return false;
+    IUnknown* a = nullptr;
+    IUnknown* b = nullptr;
+    left->QueryInterface(IID_IUnknown, (void**)&a);
+    right->QueryInterface(IID_IUnknown, (void**)&b);
+    const bool same = a && b && a == b;
+    if (a) a->Release();
+    if (b) b->Release();
+    return same;
+}
+
+// Never format arbitrary arguments, including force=true learning messages.
+// Explicit diagnostics contain only a fixed event tag, timestamp and process ID.
 static void TipLog(bool force, const char* fmt, ...)
 {
-    if (!force && !TipDebugOn()) return;
-    try {
-        char line[2048];
-        va_list ap;
-        va_start(ap, fmt);
-        HRESULT hr = StringCchVPrintfA(line, sizeof(line), fmt, ap);
-        va_end(ap);
-        if (FAILED(hr)) line[0] = 0;
-
-        wchar_t dllPath[MAX_PATH] = { 0 };
-        GetModuleFileNameW(g_hInst, dllPath, MAX_PATH);
-        std::wstring p(dllPath);
-        size_t pos = p.find_last_of(L"\\/");
-        p = (pos == std::wstring::npos) ? L"tip_debug.log" : (p.substr(0, pos + 1) + L"tip_debug.log");
-
-        HANDLE h = CreateFileW(p.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return;
-        char head[64];
-        SYSTEMTIME st;
-        GetLocalTime(&st);
-        int n = 0;
-        // 行首带宿主 PID：自检脚本据此判断"是哪一份映像、哪个宿主在写日志"
-        StringCchPrintfA(head, sizeof(head), "[%02d:%02d:%02d.%03d pid=%lu] ",
-                         st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-                         (unsigned long)GetCurrentProcessId());
-        StringCchLengthA(head, sizeof(head), (size_t*)&n);
-        DWORD written = 0;
-        WriteFile(h, head, (DWORD)n, &written, nullptr);
-        StringCchLengthA(line, sizeof(line), (size_t*)&n);
-        WriteFile(h, line, (DWORD)n, &written, nullptr);
-        WriteFile(h, "\r\n", 2, &written, nullptr);
-        CloseHandle(h);
-    } catch (...) {
-        // 日志失败绝不影响宿主
-    }
+    imeprivacy::WriteDiagnosticMetadata(g_hInst, force, fmt);
 }
 
 static double QpcMs(LARGE_INTEGER t0, LARGE_INTEGER t1)
@@ -102,6 +118,27 @@ static double QpcMs(LARGE_INTEGER t0, LARGE_INTEGER t1)
     QueryPerformanceFrequency(&f);
     return (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
 }
+
+// Explicitly enabled, time-limited metadata only. No composing string, keys,
+// candidate contents or surrounding document text enter this measurement.
+class DiagnosticSpan {
+public:
+    explicit DiagnosticSpan(imeprivacy::DiagnosticEvent event)
+        : _event(event), _enabled(imeprivacy::DiagnosticsEnabled()) {
+        if (_enabled) QueryPerformanceCounter(&_start);
+    }
+    ~DiagnosticSpan() {
+        if (!_enabled) return;
+        LARGE_INTEGER end{}, frequency{}; QueryPerformanceCounter(&end); QueryPerformanceFrequency(&frequency);
+        const auto us = frequency.QuadPart ? static_cast<unsigned long long>((end.QuadPart-_start.QuadPart)*1000000/frequency.QuadPart) : 0;
+        imeprivacy::WriteDiagnosticEvent(g_hInst, _event, us, result);
+    }
+    HRESULT result = E_ABORT;
+private:
+    imeprivacy::DiagnosticEvent _event;
+    bool _enabled;
+    LARGE_INTEGER _start{};
+};
 
 static size_t RssMB10()
 {
@@ -131,7 +168,8 @@ static BOOL _KeyDownQueue(int vk)
 static BOOL _HasCtrlOrAltDown()
 {
     return _KeyDownQueue(VK_CONTROL) || _KeyDownQueue(VK_LCONTROL) || _KeyDownQueue(VK_RCONTROL) ||
-           _KeyDownQueue(VK_MENU) || _KeyDownQueue(VK_LMENU) || _KeyDownQueue(VK_RMENU);
+           _KeyDownQueue(VK_MENU) || _KeyDownQueue(VK_LMENU) || _KeyDownQueue(VK_RMENU) ||
+           _KeyDownQueue(VK_LWIN) || _KeyDownQueue(VK_RWIN);
 }
 static BOOL _HasShiftDown()
 {
@@ -158,10 +196,9 @@ struct TipCfg {
     int style = 0; // 0=Fluent, 1=Linear, 2=LiquidGlass, 3=NeoBrutalism, 4=Neumorphism, 5=RetroCRT, 6=Muji
     int anim = 1;  // 0=off, 1=on (默认开)
     int animPreset = 0; // 0=灵动水润(默认), 1=机械触感, 2=未来赛博, 3=禅意气泡
-    int fontSize = 25; // 22=标准, 25=大字, 29=超大
+    int fontSize = 14; // Compact logical pixels; Windows monitor DPI is applied once.
     int layoutDir = 0; // 0=横排, 1=竖排
     bool smartPunct = true; // 智能成对标点与光标置中
-    py::FuzzyConfig fuzzy;
 };
 static std::wstring GetTipConfigPath(const std::wstring& dllDir)
 {
@@ -184,6 +221,85 @@ static std::wstring GetTipConfigPath(const std::wstring& dllDir)
     return dllDir.empty() ? L"tip_config.ini" : (dllDir + L"tip_config.ini");
 }
 
+static bool PathStartsWithDirNoCase(const std::wstring& path, const std::wstring& prefix)
+{
+    if (prefix.empty() || path.size() < prefix.size()) return false;
+    if (_wcsnicmp(path.c_str(), prefix.c_str(), prefix.size()) != 0) return false;
+    if (path.size() == prefix.size()) return true;
+    const wchar_t next = path[prefix.size()];
+    return next == L'\\' || next == L'/' || prefix.back() == L'\\' || prefix.back() == L'/';
+}
+
+static std::wstring NormalizeDirTrail(std::wstring dir)
+{
+    for (wchar_t& c : dir) if (c == L'/') c = L'\\';
+    while (dir.size() > 3 && dir.back() == L'\\') dir.pop_back();
+    if (!dir.empty() && dir.back() != L'\\') dir.push_back(L'\\');
+    return dir;
+}
+
+static bool MatchesRegisteredInstallDir(const std::wstring& dllDir)
+{
+    const std::wstring target = NormalizeDirTrail(dllDir);
+    const wchar_t* kRegPaths[] = {
+        L"SOFTWARE\\Classes\\CLSID\\{3C914C65-C118-4EF8-B2D6-1A1C62312406}\\InprocServer32",
+        L"SOFTWARE\\WOW6432Node\\Classes\\CLSID\\{3C914C65-C118-4EF8-B2D6-1A1C62312406}\\InprocServer32"
+    };
+    for (const wchar_t* subKey : kRegPaths) {
+        HKEY hKey = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subKey, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+            wchar_t val[MAX_PATH] = { 0 };
+            DWORD bytes = sizeof(val) - sizeof(wchar_t);
+            DWORD type = 0;
+            LONG lr = RegQueryValueExW(hKey, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(val), &bytes);
+            RegCloseKey(hKey);
+            if (lr == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && val[0]) {
+                std::wstring regDir(val);
+                size_t slash = regDir.find_last_of(L"\\/");
+                if (slash != std::wstring::npos) {
+                    regDir = NormalizeDirTrail(regDir.substr(0, slash + 1));
+                    if (_wcsicmp(target.c_str(), regDir.c_str()) == 0) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// 正式安装目录（不论在 Program Files 还是用户自选路径如 D:\Software\Nemesis）一律将个人数据落盘至 %LOCALAPPDATA%\MMfreeIME\；
+// 开发或隔离测试夹具目录（无安装标记、不在 Program Files 且非已注册目录）仍原地读写以防触碰真实学习表。
+static std::wstring ResolveWritableDataDir(const std::wstring& dllDir)
+{
+    if (dllDir.empty()) return dllDir;
+    bool isInstalledDir = false;
+    const wchar_t* kReadOnlyRoots[] = { L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)" };
+    for (const wchar_t* envName : kReadOnlyRoots) {
+        wchar_t rootBuf[MAX_PATH] = { 0 };
+        DWORD n = GetEnvironmentVariableW(envName, rootBuf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH && PathStartsWithDirNoCase(dllDir, std::wstring(rootBuf, n))) {
+            isInstalledDir = true;
+            break;
+        }
+    }
+    if (!isInstalledDir) {
+        const std::wstring marker = NormalizeDirTrail(dllDir) + L".nemesis-installed";
+        if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            isInstalledDir = true;
+        }
+    }
+    if (!isInstalledDir && MatchesRegisteredInstallDir(dllDir)) {
+        isInstalledDir = true;
+    }
+    if (!isInstalledDir) return dllDir;
+    wchar_t localApp[MAX_PATH] = { 0 };
+    if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp) == S_OK) {
+        std::wstring dir = std::wstring(localApp) + L"\\MMfreeIME";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        return dir + L"\\";
+    }
+    return dllDir;
+}
+
 static TipCfg IniLoad(const std::wstring& dllDir)
 {
     TipCfg cfg;
@@ -199,7 +315,7 @@ static TipCfg IniLoad(const std::wstring& dllDir)
             "# theme: 0 = auto (follow Windows theme), 1 = light, 2 = dark\r\n"
             "# style: 0..10 官方全景展厅 11 大风格预设合一\r\n"
             "# anim:  0 = off, 1 = on (sliding capsule, fade, width morph, page slide)\r\n"
-            "# font_size: 20(标准), 22(大字), 25(超大)\r\n"
+            "# font_size: 14-36 logical px, 14 compact default\r\n"
             "# layout_dir: 0 = 横排(默认), 1 = 竖排\r\n"
             "# smart_punct: 0 = 关, 1 = 智能成对标点与光标置中(默认开)\r\n"
             "assoc=0\r\n"
@@ -208,7 +324,7 @@ static TipCfg IniLoad(const std::wstring& dllDir)
             "theme=0\r\n"
             "style=0\r\n"
             "anim=1\r\n"
-            "font_size=20\r\n"
+            "font_size=14\r\n"
             "layout_dir=0\r\n"
             "smart_punct=1\r\n"
             "\r\n"
@@ -271,8 +387,7 @@ static TipCfg IniLoad(const std::wstring& dllDir)
         }
         else if (key == "style") {
             int v = std::atoi(val.c_str());
-            if (v == 12) v = 11;   // 旧 13 项表残留值自愈：12=生成式经典 -> 新编号 11
-            if (v >= 0 && v <= 13) cfg.style = v;
+            if (v >= 0 && v <= 34) cfg.style = v;
         }
         else if (key == "anim") {
             cfg.anim = (std::atoi(val.c_str()) != 0) ? 1 : 0;
@@ -283,7 +398,7 @@ static TipCfg IniLoad(const std::wstring& dllDir)
         }
         else if (key == "font_size") {
             int v = std::atoi(val.c_str());
-            if (v >= 16 && v <= 36) cfg.fontSize = v;
+            if (v >= 14 && v <= 36) cfg.fontSize = v;
         }
         else if (key == "layout_dir") {
             int v = std::atoi(val.c_str());
@@ -292,18 +407,6 @@ static TipCfg IniLoad(const std::wstring& dllDir)
         else if (key == "smart_punct") {
             cfg.smartPunct = flagOn;
         }
-        else if (key == "fuzzy_enabled") cfg.fuzzy.enabled = flagOn;
-        else if (key == "fuzzy_nl") cfg.fuzzy.nl = flagOn;
-        else if (key == "fuzzy_zh_z") cfg.fuzzy.zh_z = flagOn;
-        else if (key == "fuzzy_ch_c") cfg.fuzzy.ch_c = flagOn;
-        else if (key == "fuzzy_sh_s") cfg.fuzzy.sh_s = flagOn;
-        else if (key == "fuzzy_f_h") cfg.fuzzy.f_h = flagOn;
-        else if (key == "fuzzy_r_l") cfg.fuzzy.r_l = flagOn;
-        else if (key == "fuzzy_an_ang") cfg.fuzzy.an_ang = flagOn;
-        else if (key == "fuzzy_en_eng") cfg.fuzzy.en_eng = flagOn;
-        else if (key == "fuzzy_in_ing") cfg.fuzzy.in_ing = flagOn;
-        else if (key == "fuzzy_ian_iang") cfg.fuzzy.ian_iang = flagOn;
-        else if (key == "fuzzy_uan_uang") cfg.fuzzy.uan_uang = flagOn;
     }
     return cfg;
 }
@@ -313,7 +416,21 @@ CTextService::CTextService()
     : _cRef(1), _pTIM(nullptr), _tid(0), _lexFailed(false), _page(0), _sel(0)
 {
     InterlockedIncrement(&g_cRefDll);
+    // Retain this installation's volatile gate while the TIP is alive, even if
+    // the settings window which started a diagnostic session has been closed.
+    (void)imeprivacy::GetDiagnosticsStatus();
     _candWin.onPick = [this](int i) { _OnCandidatePicked(i); };   // 鼠标点选候选（对齐微软拼音）
+    _candWin.onIdleFlush = [this]() { _FlushLearning(); };
+    _candWin.onMemoryReload = [this]() { _QueueMemoryReload(); };
+    _candWin.onUndoLearning = [this](unsigned long token) { _RequestLearningUndo(token); };
+    _candWin.onPage = [this](int delta) {
+        if(_compose.empty() || (delta!=-1 && delta!=1))return;
+        ITfDocumentMgr* doc=nullptr;ITfContext* context=nullptr;
+        if(_pTIM && SUCCEEDED(_pTIM->GetFocus(&doc)) && doc){doc->GetTop(&context);doc->Release();}
+        if(!context)return;
+        if (!_shownContext || !_IsFocusedContext(_shownContext) || !SameContext(context, _shownContext)) { context->Release(); return; }
+        _FlipPage(delta);_ShowCandidatesWindow(context);context->Release();
+    };
     _candWin.onBeforeMenu = [this]() {
         if (_pSavedDocMgr != nullptr) {
             _pSavedDocMgr->Release();
@@ -345,6 +462,15 @@ CTextService::CTextService()
 
 CTextService::~CTextService()
 {
+    _RemoveInputModeIndicator();
+    _candWin.onIdleFlush = nullptr;
+    _candWin.onMemoryReload = nullptr;
+    _candWin.onUndoLearning = nullptr;
+    _JoinLearningIo(); // Finite shutdown drain; no worker can outlive DLL code.
+    if (_shownContext) _shownContext->Release();
+    if (_shownAnchor) _shownAnchor->Release();
+    _ReleaseCompositionReference();
+    _ClearCommitReceipt();
     InterlockedDecrement(&g_cRefDll);
 }
 
@@ -382,6 +508,8 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr* ptim, TfClientId tid)
 STDMETHODIMP CTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD /*dwFlags*/)
 {
     if (ptim == nullptr) return E_INVALIDARG;
+    if (_pTIM) return E_UNEXPECTED;
+    _learningStorageReady = false;
     _pTIM = ptim;
     _pTIM->AddRef();
     _tid = tid;
@@ -392,15 +520,18 @@ STDMETHODIMP CTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD 
         std::wstring p(path);
         size_t pos = p.find_last_of(L"\\/");
         if (pos != std::wstring::npos) p = p.substr(0, pos + 1);
-        std::wstring lp = p + L"tip_learn.tsv";
-        std::wstring uwp = p + L"tip_user_words.tsv";
         _dllDir = p;
+        _dataDir = ResolveWritableDataDir(p);
+        std::wstring lp = _dataDir + L"tip_windows_readings.tsv";
+        std::wstring uwp = _dataDir + L"tip_windows_words.tsv";
+        bool learningLoaded = _RefreshLearningBlocklist();
         WIN32_FILE_ATTRIBUTE_DATA cfgFad;
-        if (GetFileAttributesExW((p + L"tip_config.ini").c_str(), GetFileExInfoStandard, &cfgFad)) {
+        std::wstring cfgPath = GetTipConfigPath(_dllDir);
+        if (GetFileAttributesExW(cfgPath.c_str(), GetFileExInfoStandard, &cfgFad)) {
             _lastCfgTime = cfgFad.ftLastWriteTime;
         }
-        TipCfg cfg = IniLoad(p);
-        _assocEnabled = cfg.assoc;                   // 联想开关（默认关）
+        TipCfg cfg = IniLoad(_dllDir);
+        _assocEnabled = false; // Removed input-habits/association UI must not be re-enabled by old config.
         _keyLog = cfg.keylog;                        // 按键全量日志（默认关）
         py::SetCandPerPage(cfg.candPerPage);         // 每页候选数（5/7/9）
         py::SetThemeMode((py::ThemeMode)cfg.theme);  // 候选窗主题（0=跟随系统, 1=浅色, 2=深色）
@@ -411,76 +542,68 @@ STDMETHODIMP CTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD 
         py::SetCandLayoutDir((py::CandLayoutDir)cfg.layoutDir); // 排版方向（横排/竖排）
         _smartPunct = cfg.smartPunct;                // 成对标点与光标置中
 
-        // 预先确保展厅 WebUI 候选窗热备就绪，实现首字 0ms 闪电弹出
+        // 预先确保展厅 WebUI 候选窗单实例热备就绪（先检窗口与桌面互斥锁，避免并发双开）
         HWND hWeb = FindWindowW(L"MMfreeWebUICandClass", nullptr);
         if (!hWeb) {
-            wchar_t localApp[MAX_PATH] = { 0 };
-            std::wstring webExe = L"MMfreeWebUI.exe";
-            if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp) == S_OK) {
-                webExe = std::wstring(localApp) + L"\\MMfreeIME\\MMfreeWebUI.exe";
-            }
-            if (GetFileAttributesW(webExe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                ShellExecuteW(nullptr, L"open", webExe.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
+            wchar_t deskName[64] = { 0 };
+            HDESK hCurDesk = GetThreadDesktop(GetCurrentThreadId());
+            if (hCurDesk) GetUserObjectInformationW(hCurDesk, UOI_NAME, deskName, sizeof(deskName), nullptr);
+            std::wstring mutexName = L"MMfreeWebUI_Mutex_" + std::wstring(deskName);
+            HANDLE existingMutex = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
+            if (existingMutex) {
+                CloseHandle(existingMutex);
+            } else {
+                // 优先从 DLL 同目录启动宿主（如 C:\Program Files\NemesisIME\MMfreeWebUI.exe），其次回退 %LOCALAPPDATA%\MMfreeIME
+                std::wstring webExe = _dllDir + L"MMfreeWebUI.exe";
+                if (GetFileAttributesW(webExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                    wchar_t localApp[MAX_PATH] = { 0 };
+                    if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localApp) == S_OK) {
+                        webExe = std::wstring(localApp) + L"\\MMfreeIME\\MMfreeWebUI.exe";
+                    }
+                }
+                if (GetFileAttributesW(webExe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    ShellExecuteW(nullptr, L"open", webExe.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
+                }
             }
         }
 
-        _engine.SetFuzzyConfig(cfg.fuzzy);
-        _lexicon.SetFuzzyConfig(cfg.fuzzy);
-        std::string a;
-        for (size_t i = 0; i < lp.size(); ++i) a += (char)lp[i];   // 仅 ASCII 路径
-        _learnPath = a;
-        std::string uwa;
-        for (size_t i = 0; i < uwp.size(); ++i) uwa += (char)uwp[i];
-        _userWordsPath = uwa;
+        _learnPath = Utf8Of(lp);
+        _userWordsPath = Utf8Of(uwp);
         try {
-            _engine.Load(_learnPath);
+            if (!_engine.Load(_learnPath)) learningLoaded = false;
         } catch (...) {
+            learningLoaded = false;
             TipLog(true, "[warn] 学习表加载异常（已忽略）");
         }
         try {
-            _lexicon.LoadUserWords(_userWordsPath);
+            if (!_lexicon.LoadUserWords(_userWordsPath)) learningLoaded = false;
         } catch (...) {
+            learningLoaded = false;
             TipLog(true, "[warn] 用户词库加载异常（已忽略）");
         }
-        std::wstring ubp = p + L"tip_user_bigrams.tsv";
-        std::string uba;
-        for (size_t i = 0; i < ubp.size(); ++i) uba += (char)ubp[i];
-        _userBigramsPath = uba;
+        std::wstring ubp = _dataDir + L"tip_windows_context.tsv";
+        _userBigramsPath = Utf8Of(ubp);
         try {
-            _lexicon.LoadUserBigrams(_userBigramsPath);
+            if (!_lexicon.LoadUserBigrams(_userBigramsPath)) learningLoaded = false;
         } catch (...) {
+            learningLoaded = false;
             TipLog(true, "[warn] 用户二元库加载异常（已忽略）");
         }
+        if (!learningLoaded) {
+            _QueueMemoryReload();
+            _candWin.ScheduleIdleFlush();
+        }
+        _learningStorageReady = learningLoaded;
 
-        // 词库数据文件（与 DLL 同目录；mmap 惰性加载，热区常驻）
-        std::wstring dp = p + L"tip_lex.dat";
-        std::string da;
-        for (size_t i = 0; i < dp.size(); ++i) da += (char)dp[i];
-        bool lok = false;
-        try {
-            lok = _lexicon.Load(da);
-        } catch (...) {
-            lok = false;
-        }
-        _lexFailed = !lok;
-        // 加载结果一律落盘（可证数字：条目数/CRC/结构校验条数/抽样回查通过率）
-        TipLog(true, "[init] dll=%s", Utf8Of(path).c_str());
-        TipLog(true, "[init] data=%s loaded=%d version=%u crc=%08X/%08X crcOk=%d structOk=%d structChecked=%d ref=%d/%d rss=%.1fMB",
-               da.c_str(), lok ? 1 : 0, _lexicon.BinVersion(), _lexicon.CrcCalc(), _lexicon.CrcStored(),
-               _lexicon.CrcOk() ? 1 : 0, _lexicon.StructOk() ? 1 : 0, (int)_lexicon.StructChecked(),
-               _lexicon.RefPass(), _lexicon.RefChecked(), (double)RssMB10() / 10.0);
-        TipLog(true, "[init] words=%d chars=%d file=%.1fMB loadMs=%.2f hot=%d maxCand=%d assoc=%d keylog=%d",
-               (int)_lexicon.WordCount(), (int)_lexicon.CharCount(), _lexicon.FileBytes() / 1e6,
-               _lexicon.LoadMs(), (int)_lexicon.HotGroups(), py::kCandPerPage * kMaxPages,
-               _assocEnabled ? 1 : 0, _keyLog ? 1 : 0);
-        if (!lok) {
-            TipLog(true, "[ERROR] 词库未加载（直通模式）：%s", _lexicon.FailReason().c_str());
-        }
+        // The old mmap lexicon and handcrafted decoder are no longer loaded.
+        // Windows creates its converter lazily on an owned MTA at first query.
+        _lexFailed = false;
+        imeprivacy::WriteDiagnosticEvent(g_hInst, imeprivacy::DiagnosticEvent::Initialization);
         // 授权 L2：TIP 侧读 license.dat → CNG 验签 + 机器码（四源取三）+ 试用计时；
         // 结果落 license_state.txt（助手侧据此降级；**永不阻断打字**，只写状态与日志）。
         {
             lic::Result lr;
-            lic::FeaturesAllowed(p, &lr);            // 内含 5 分钟缓存 + 写 license_state.txt
+            lic::FeaturesAllowed(_dataDir, &lr);     // 内含 5 分钟缓存 + 写 license_state.txt（落在可写数据目录）
             TipLog(true, "[lic] state=%s ok=%d days=%d machine=%s reason=%s",
                    lr.state, lr.ok ? 1 : 0, lr.daysLeft, lr.machine, lr.reason);
         }
@@ -500,19 +623,17 @@ STDMETHODIMP CTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD 
         pKeyMgr->Release();
     }
 
-    // 自动后台静默预热超清透明展厅 WebUI 候选窗 (100% 毫无偏差对标 master_presets_showcase.html)
-    {
-        HWND hWeb = FindWindowW(L"MMfreeWebUICandClass", nullptr);
-        if (!hWeb && !_dllDir.empty()) {
-            std::wstring exe = _dllDir + L"MMfreeWebUI.exe";
-            ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
-        }
-    }
+    _InitInputModeIndicator();
     return S_OK;
 }
 
 STDMETHODIMP CTextService::Deactivate()
 {
+    _RemoveInputModeIndicator();
+    _windows.ClearCache();
+    ++_stateEpoch;
+    _pendingCommitId = 0;
+    _shortcutKeys.Reset();
     _HideCandidatesWindow();
     if (_pTIM != nullptr) {
         ITfKeystrokeMgr* pKeyMgr = nullptr;
@@ -527,19 +648,12 @@ STDMETHODIMP CTextService::Deactivate()
         _pSavedDocMgr->Release();
         _pSavedDocMgr = nullptr;
     }
-    if (_pComposition != nullptr) {
-        _pComposition->Release();
-        _pComposition = nullptr;
-    }
-    if (!_learnPath.empty() && _engine.PendingLearn() > 0) {
-        _engine.Save(_learnPath);
-    }
-    if (!_userWordsPath.empty() && _lexicon.PendingUserWords() > 0) {
-        _lexicon.SaveUserWords(_userWordsPath);
-    }
-    if (!_userBigramsPath.empty() && _lexicon.PendingUserBigrams() > 0) {
-        _lexicon.SaveUserBigrams(_userBigramsPath);
-    }
+    _ReleaseCompositionReference();
+    if (_shownContext) { _shownContext->Release(); _shownContext = nullptr; }
+    _hasLastCaret = false;
+    _lastCaretContextKey = nullptr;
+    _ClearCommitReceipt();
+    _FlushLearning();
     _lastCommittedPy.clear();
     _tid = 0;
     return S_OK;
@@ -547,15 +661,28 @@ STDMETHODIMP CTextService::Deactivate()
 
 STDMETHODIMP CTextService::OnSetFocus(BOOL fForeground)
 {
+    if(!fForeground)_shortcutKeys.Reset();
     __try {
+        if (_inputModeIndicator) _inputModeIndicator->SetForeground(fForeground != FALSE);
         if (fForeground) {
+            _QueueMemoryReload();
+            _candWin.ScheduleIdleFlush();
             // 获得焦点时强行复位所有修饰键与 Shift 记账，防止跨程序切换遗留的脏状态导致打不出字
             _shiftHold = false;
             _shiftDirty = false;
             _shiftComboPending = false;
             _shiftDownTick = 0;
         } else {
+            _windows.ClearCache();
+            _ResetComposition();
+            _ReleaseCompositionReference();
+            _ClearCommitReceipt();
             _lastCommittedPy.clear();
+            _clip.clear();
+            _clipSel = 0;
+            _clipEmpty = false;
+            _hasLastCaret = false;
+            _lastCaretContextKey = nullptr;
             _HideCandidatesWindow();
         }
         return S_OK;
@@ -567,11 +694,15 @@ STDMETHODIMP CTextService::OnSetFocus(BOOL fForeground)
 
 STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie /*ecWrite*/, ITfComposition* pComposition)
 {
+    // An explicit successful commit detaches before EndComposition, which may callback here.
+    // Only an externally terminated live composition may reset the pending/step state.
+    if (!_pComposition || _pComposition != pComposition) return S_OK;
     // 只释放属于自己的引用；调用方（编辑会话）可能已先脱钩，此时 _pComposition 为空，直接跳过
     if (_pComposition != nullptr && _pComposition == pComposition) {
         ITfComposition* pOld = _pComposition;
         _pComposition = nullptr;
         pOld->Release();
+        if (_compositionContext) { _compositionContext->Release(); _compositionContext = nullptr; }
     }
     _ResetComposition();
     _lastCommittedPy.clear();
@@ -582,25 +713,29 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie /*ecWrite*/, ITf
 // ---------------- 组合与候选 ----------------
 void CTextService::_RetryLexiconLoad()
 {
-    // 词库未加载自愈重试（每 1.5 秒一次，防启动时文件锁竞争）；单独成函数以满足 __try 无析构对象约束
+    // Retry the documented Windows provider. Never fall back to the retired engine.
     static ULONGLONG s_lastLexRetry = 0;
     ULONGLONG now = GetTickCount64();
     if (now - s_lastLexRetry <= 1500 || _dllDir.empty()) return;
     s_lastLexRetry = now;
-    std::wstring dp = _dllDir + L"tip_lex.dat";
-    std::string da;
-    for (size_t i = 0; i < dp.size(); ++i) da += (char)dp[i];
     try {
-        if (_lexicon.Load(da)) {
+        if (SUCCEEDED(_windows.Query("ni", 1).status)) {
             _lexFailed = false;
-            TipLog(true, "[self-heal] 词库自愈重连成功！条目数=%d", (int)_lexicon.WordCount());
         }
     } catch (...) {}
 }
 
 void CTextService::_ResetComposition()
 {
+    ++_stateEpoch;
+    _pendingCommitId = 0;
+    _stepLearningAllowed = true;
+    _stepExplicitSelection = false;
+    _stepSegments = 0;
     _compose.clear();
+    _composeCursor = std::string::npos;
+    _publishedCompose.clear();
+    _publishedComposeDisplay.clear();
     _candsAll.clear();
     _candPy.clear();
     _candRemain.clear();
@@ -613,6 +748,8 @@ void CTextService::_ResetComposition()
 // ================= TSF 内联组合串会话（对齐微软拼音） =================
 enum CompSessionAction {
     CSA_UPDATE,  // 光标处内联显示/更新拼音组合串
+    CSA_MOVE,    // Caret movement needs no SetText/preedit replacement.
+    CSA_READ_CARET, // Adopt an application's collapsed selection inside our published preedit.
     CSA_COMMIT,  // 用汉字替换组合串并结束上屏
     CSA_CANCEL   // 清空并取消组合串
 };
@@ -621,14 +758,19 @@ class CCompositionSession : public ITfEditSession
 {
 public:
     CCompositionSession(CTextService* pService, ITfContext* pContext, CompSessionAction action, const std::wstring& text, int cursorOffset = 0)
-        : _cRef(1), _pService(pService), _pContext(pContext), _action(action), _text(text), _cursorOffset(cursorOffset)
+        : _cRef(1), _pService(pService), _pContext(pContext), _action(action), _text(text),
+          _raw(pService ? pService->_compose : std::string()), _cursorOffset(cursorOffset),
+          _epoch(pService ? pService->_stateEpoch : 0)
     {
+        if (_pService) _pService->AddRef();
         if (_pContext) _pContext->AddRef();
         InterlockedIncrement(&g_cRefDll);
     }
     ~CCompositionSession()
     {
+        if (_writtenRange) _writtenRange->Release();
         if (_pContext) _pContext->Release();
+        if (_pService) _pService->Release();
         InterlockedDecrement(&g_cRefDll);
     }
 
@@ -657,21 +799,79 @@ public:
             return _DoEditSessionImpl(ec);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             TipLog(true, "[guard] EditSession 捕获异常，已忽略本次编辑");
-            return S_OK;
+            return E_FAIL;
         }
     }
 
     HRESULT _DoEditSessionImpl(TfEditCookie ec)
     {
-        if (_pService == nullptr || _pContext == nullptr) return S_OK;
+        if (_pService == nullptr || _pContext == nullptr) return E_INVALIDARG;
+        // Inline updates, literal commits (Enter/CapsLock) and cancellation
+        // share the candidate transaction's focus/editability boundary. A TSF
+        // lock can reenter after the key callback has returned or lost focus.
+        if (_pService->_stateEpoch != _epoch || !_pService->_IsFocusedContext(_pContext) ||
+            !IMECanEdit(_pContext, _pService->_pTIM)) return E_ABORT;
+        if (_pService->_pComposition && _pService->_compositionContext &&
+            !SameContext(_pService->_compositionContext, _pContext)) return E_ABORT;
 
-        if (_action == CSA_UPDATE) {
+        if (_action == CSA_READ_CARET) {
+            if (!_pService->_pComposition || _text.empty() || _text.size() > 4096 ||
+                _raw != _pService->_compose || _raw != _pService->_publishedCompose ||
+                _text != _pService->_publishedComposeDisplay) return S_FALSE;
+            imepunct::Range span, cursor, selected;
+            if (FAILED(_pService->_pComposition->GetRange(span.Out())) || !span.value) return S_FALSE;
+            TF_SELECTION selection = {};
+            ULONG fetched = 0;
+            const HRESULT selectionHr = _pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+            selected.value = selection.range;
+            LONG relation = -1;
+            if (FAILED(selectionHr) || fetched != 1 || !selected.value || selection.style.fInterimChar ||
+                FAILED(selected->CompareStart(ec, selected.value, TF_ANCHOR_END, &relation)) || relation != 0) return S_FALSE;
+            // Ordinary appending needs no per-character range walk. This does
+            // not adopt a new position or infer that document text is unchanged.
+            if (_pService->_ComposeCaret() == _raw.size() &&
+                SUCCEEDED(selected->CompareStart(ec, span.value, TF_ANCHOR_END, &relation)) && relation == 0) return S_OK;
+            if (FAILED(span->Clone(cursor.Out())) || !cursor.value ||
+                FAILED(cursor->Collapse(ec, TF_ANCHOR_START))) return S_FALSE;
+            // Walk only range geometry. No document text or surrounding content
+            // is read, even in private scopes. Verify the entire published span
+            // before adopting a position, so short/mutated ranges fail closed.
+            size_t displayCaret = std::wstring::npos;
+            for (size_t offset = 0; offset <= _text.size(); ++offset) {
+                if (FAILED(cursor->CompareStart(ec, selected.value, TF_ANCHOR_START, &relation))) return S_FALSE;
+                if (relation == 0) displayCaret = offset;
+                if (offset == _text.size()) break;
+                LONG shifted = 0;
+                if (FAILED(cursor->ShiftStart(ec, 1, &shifted, nullptr)) || shifted != 1) return S_FALSE;
+            }
+            if (displayCaret == std::wstring::npos ||
+                FAILED(cursor->CompareStart(ec, span.value, TF_ANCHOR_END, &relation)) || relation != 0) return S_FALSE;
+            size_t rawCaret = displayCaret;
+            if (_raw.find('\'') == std::string::npos) {
+                rawCaret = 0;
+                for (size_t offset = 0; offset < displayCaret; ++offset)
+                    if (_text[offset] != L'\'') ++rawCaret;
+            }
+            if (rawCaret > _raw.size()) return S_FALSE;
+            if (rawCaret != _pService->_ComposeCaret()) {
+                _pService->_composeCursor = rawCaret;
+                ++_pService->_stateEpoch;
+            }
+            return S_OK;
+        }
+
+        if (_action == CSA_UPDATE || _action == CSA_MOVE) {
+            if (_action == CSA_MOVE && !_pService->_pComposition) return S_FALSE;
             if (_text.empty()) {
                 // 【崩溃根因修复】先脱钩再 EndComposition：EndComposition 可能同步回调
                 // OnCompositionTerminated（其内部也会 Release），原顺序会双重释放同一 COM 对象，
                 // 堆损坏后随机崩在 combase.dll。先置空保证任何路径下恰好释放一次。
                 ITfComposition* pComp = _pService->_pComposition;
                 _pService->_pComposition = nullptr;
+                if (_pService->_compositionContext) {
+                    _pService->_compositionContext->Release();
+                    _pService->_compositionContext = nullptr;
+                }
                 if (pComp != nullptr) {
                     ITfRange* pRange = nullptr;
                     if (SUCCEEDED(pComp->GetRange(&pRange)) && pRange) {
@@ -695,6 +895,10 @@ public:
                     }
                     if (pRange != nullptr) {
                         pContextComp->StartComposition(ec, pRange, static_cast<ITfCompositionSink*>(_pService), &_pService->_pComposition);
+                        if (_pService->_pComposition) {
+                            _pService->_compositionContext = _pContext;
+                            _pContext->AddRef();
+                        }
                         pRange->Release();
                     }
                     pContextComp->Release();
@@ -704,16 +908,35 @@ public:
             if (_pService->_pComposition != nullptr) {
                 ITfRange* pRange = nullptr;
                 if (SUCCEEDED(_pService->_pComposition->GetRange(&pRange)) && pRange) {
-                    pRange->SetText(ec, 0, _text.c_str(), (LONG)_text.size());
+                    if (_cursorOffset > 0 || static_cast<size_t>(-static_cast<long long>(_cursorOffset)) > _text.size()) {
+                        pRange->Release(); return E_INVALIDARG;
+                    }
+                    if (_action != CSA_MOVE) {
+                        const HRESULT updateHr = pRange->SetText(ec, 0, _text.c_str(), (LONG)_text.size());
+                        if (FAILED(updateHr)) { pRange->Release(); return updateHr; }
+                        _pService->_publishedCompose = _raw;
+                        _pService->_publishedComposeDisplay = _text;
+                    }
 
                     ITfRange* pSelection = nullptr;
                     if (SUCCEEDED(pRange->Clone(&pSelection)) && pSelection) {
-                        pSelection->Collapse(ec, TF_ANCHOR_END);
+                        HRESULT caretHr = pSelection->Collapse(ec, TF_ANCHOR_END);
+                        if (SUCCEEDED(caretHr) && _cursorOffset) {
+                            LONG shifted = 0;
+                            caretHr = pSelection->ShiftStart(ec, _cursorOffset, &shifted, nullptr);
+                            if (SUCCEEDED(caretHr) && shifted != _cursorOffset) caretHr = E_FAIL;
+                            if (SUCCEEDED(caretHr)) caretHr = pSelection->Collapse(ec, TF_ANCHOR_START);
+                        }
+                        // Range geometry suffices; moving never reads document text,
+                        // including password/private input. Reject short/mutated ranges.
+                        LONG beforeStart = -1;
+                        if (SUCCEEDED(caretHr)) caretHr = pSelection->CompareStart(ec, pRange, TF_ANCHOR_START, &beforeStart);
+                        if (SUCCEEDED(caretHr) && beforeStart < 0) caretHr = E_FAIL;
                         TF_SELECTION sel;
                         sel.range = pSelection;
                         sel.style.ase = TF_AE_NONE;
                         sel.style.fInterimChar = FALSE;
-                        _pContext->SetSelection(ec, 1, &sel);
+                        if (SUCCEEDED(caretHr)) _pContext->SetSelection(ec, 1, &sel);
                         pSelection->Release();
                     }
                     pRange->Release();
@@ -721,82 +944,65 @@ public:
             }
         }
         else if (_action == CSA_COMMIT) {
-            if (_pService->_pComposition != nullptr) {
-                ITfRange* pRange = nullptr;
-                if (SUCCEEDED(_pService->_pComposition->GetRange(&pRange)) && pRange) {
-                    pRange->SetText(ec, 0, _text.c_str(), (LONG)_text.size());
-
-                    ITfRange* pSelection = nullptr;
-                    if (SUCCEEDED(pRange->Clone(&pSelection)) && pSelection) {
-                        pSelection->Collapse(ec, TF_ANCHOR_END);
-                        if (_cursorOffset != 0) {
-                            LONG shifted = 0;
-                            pSelection->ShiftStart(ec, _cursorOffset, &shifted, nullptr);
-                            pSelection->Collapse(ec, TF_ANCHOR_START);
-                        }
-                        TF_SELECTION sel;
-                        sel.range = pSelection;
-                        sel.style.ase = TF_AE_NONE;
-                        sel.style.fInterimChar = FALSE;
-                        _pContext->SetSelection(ec, 1, &sel);
-                        pSelection->Release();
-                    }
-                    pRange->Release();
-                }
-                // 先脱钩再结束：防止 EndComposition 同步回调 OnCompositionTerminated 造成双重释放
-                ITfComposition* pEnd = _pService->_pComposition;
-                _pService->_pComposition = nullptr;
-                if (pEnd != nullptr) {
-                    pEnd->EndComposition(ec);
-                    pEnd->Release();
-                }
+            ITfRange* range = nullptr;
+            HRESULT hr = E_FAIL;
+            ITfComposition* composition = _pService->_pComposition;
+            if (composition) {
+                hr = composition->GetRange(&range);
             } else {
-                bool inserted = false;
-                // 1. 优先使用 TSF 核心必需标准接口 GetSelection：所有合规文本输入宿主均强制支持
-                TF_SELECTION sel;
-                ULONG cFetched = 0;
-                if (SUCCEEDED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &cFetched)) && cFetched > 0 && sel.range) {
-                    if (SUCCEEDED(sel.range->SetText(ec, 0, _text.c_str(), (LONG)_text.size()))) {
-                        sel.range->Collapse(ec, TF_ANCHOR_END);
-                        if (_cursorOffset != 0) {
-                            LONG shifted = 0;
-                            sel.range->ShiftStart(ec, _cursorOffset, &shifted, nullptr);
-                            sel.range->Collapse(ec, TF_ANCHOR_START);
-                        }
-                        _pContext->SetSelection(ec, 1, &sel);
-                        inserted = true;
-                    }
-                    sel.range->Release();
-                }
-                // 2. 兜底使用可选扩展接口 ITfInsertAtSelection
-                if (!inserted) {
-                    ITfInsertAtSelection* pias = nullptr;
-                    if (SUCCEEDED(_pContext->QueryInterface(IID_ITfInsertAtSelection, (void**)&pias)) && pias) {
-                        ITfRange* pRange = nullptr;
-                        pias->InsertTextAtSelection(ec, 0, _text.c_str(), (ULONG)_text.size(), &pRange);
-                        if (pRange) {
-                            pRange->Collapse(ec, TF_ANCHOR_END);
-                            if (_cursorOffset != 0) {
-                                LONG shifted = 0;
-                                pRange->ShiftStart(ec, _cursorOffset, &shifted, nullptr);
-                                pRange->Collapse(ec, TF_ANCHOR_START);
-                            }
-                            TF_SELECTION s;
-                            s.range = pRange;
-                            s.style.ase = TF_AE_NONE;
-                            s.style.fInterimChar = FALSE;
-                            _pContext->SetSelection(ec, 1, &s);
-                            pRange->Release();
-                        }
-                        pias->Release();
+                TF_SELECTION selection = {};
+                ULONG fetched = 0;
+                hr = _pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+                if (SUCCEEDED(hr) && fetched && selection.range) range = selection.range;
+                else {
+                    ITfInsertAtSelection* insert = nullptr;
+                    if (selection.range) selection.range->Release();
+                    if (SUCCEEDED(_pContext->QueryInterface(IID_ITfInsertAtSelection, (void**)&insert)) && insert) {
+                        hr = insert->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &range);
+                        insert->Release();
                     }
                 }
             }
+            if (FAILED(hr) || !range) return FAILED(hr) ? hr : E_FAIL;
+            hr = range->SetText(ec, 0, _text.c_str(), (LONG)_text.size());
+            if (FAILED(hr)) { range->Release(); return hr; }
+            // SetText is the commit point. A later caret/end failure MUST NOT cause reinsertion.
+            _textWritten = true;
+            range->Clone(&_writtenRange);
+            ITfRange* caret = nullptr;
+            if (SUCCEEDED(range->Clone(&caret)) && caret) {
+                HRESULT caretHr = caret->Collapse(ec, TF_ANCHOR_END);
+                if (SUCCEEDED(caretHr) && _cursorOffset != 0) {
+                    LONG shifted = 0;
+                    caretHr = caret->ShiftStart(ec, _cursorOffset, &shifted, nullptr);
+                    if (SUCCEEDED(caretHr)) caretHr = caret->Collapse(ec, TF_ANCHOR_START);
+                }
+                if (SUCCEEDED(caretHr)) {
+                    TF_SELECTION selection = {caret, {TF_AE_NONE, FALSE}};
+                    _pContext->SetSelection(ec, 1, &selection);
+                }
+                caret->Release();
+            }
+            range->Release();
+            if (composition && _pService->_pComposition == composition) {
+                _pService->_pComposition = nullptr;
+                if (_pService->_compositionContext) {
+                    _pService->_compositionContext->Release();
+                    _pService->_compositionContext = nullptr;
+                }
+                composition->EndComposition(ec);
+                composition->Release();
+            }
+            return S_OK;
         }
         else if (_action == CSA_CANCEL) {
             // 先脱钩再结束：防止 EndComposition 同步回调 OnCompositionTerminated 造成双重释放
             ITfComposition* pCancel = _pService->_pComposition;
             _pService->_pComposition = nullptr;
+            if (_pService->_compositionContext) {
+                _pService->_compositionContext->Release();
+                _pService->_compositionContext = nullptr;
+            }
             if (pCancel != nullptr) {
                 ITfRange* pRange = nullptr;
                 if (SUCCEEDED(pCancel->GetRange(&pRange)) && pRange) {
@@ -810,13 +1016,20 @@ public:
         return S_OK;
     }
 
+    bool TextWritten() const { return _textWritten; }
+    ITfRange* WrittenRange() const { return _writtenRange; }
+
 private:
     LONG _cRef;
     CTextService* _pService;
     ITfContext* _pContext;
     CompSessionAction _action;
     std::wstring _text;
+    std::string _raw;
     int _cursorOffset;
+    ULONGLONG _epoch;
+    bool _textWritten = false;
+    ITfRange* _writtenRange = nullptr;
 };
 
 // 微软拼音标准：格式化正文光标处的预编辑串
@@ -869,7 +1082,23 @@ static std::wstring FormatCompositionDisplay(const std::string& compose, const s
     return result;
 }
 
-void CTextService::_UpdateComposition(ITfContext* pic)
+// The displayed syllable separators are generated; raw offsets must skip them.
+// Explicit apostrophes are raw characters because FormatCompositionDisplay
+// preserves that entire input verbatim. No corrected/expanded reading is used.
+static size_t CompositionDisplayCaret(const std::string& compose, const std::wstring& display, size_t rawCaret)
+{
+    rawCaret = (std::min)(rawCaret, compose.size());
+    if (compose.find('\'') != std::string::npos) return rawCaret;
+    size_t raw = 0;
+    for (size_t shown = 0; shown < display.size(); ++shown) {
+        if (display[shown] == L'\'') continue;
+        if (raw == rawCaret) return shown;
+        ++raw;
+    }
+    return display.size();
+}
+
+void CTextService::_UpdateComposition(ITfContext* pic, bool caretOnly)
 {
     if (pic == nullptr) return;
     std::string fullPy;
@@ -880,7 +1109,8 @@ void CTextService::_UpdateComposition(ITfContext* pic)
         }
     }
     std::wstring w = FormatCompositionDisplay(_compose, fullPy);
-    CCompositionSession* pSession = new (std::nothrow) CCompositionSession(this, pic, CSA_UPDATE, w);
+    const int offset = static_cast<int>(CompositionDisplayCaret(_compose, w, _ComposeCaret())) - static_cast<int>(w.size());
+    CCompositionSession* pSession = new (std::nothrow) CCompositionSession(this, pic, caretOnly ? CSA_MOVE : CSA_UPDATE, w, offset);
     if (pSession) {
         HRESULT hr = E_FAIL;
         pic->RequestEditSession(_tid, pSession, TF_ES_SYNC | TF_ES_READWRITE, &hr);
@@ -888,15 +1118,31 @@ void CTextService::_UpdateComposition(ITfContext* pic)
     }
 }
 
-void CTextService::_EndComposition(ITfContext* pic, const std::wstring& text, int cursorOffset)
+void CTextService::_SyncCompositionCaret(ITfContext* pic)
 {
-    if (pic == nullptr) return;
+    if (!pic || !_pComposition || _compose.empty() || _publishedCompose != _compose ||
+        _publishedComposeDisplay.empty()) return;
+    CCompositionSession* session = new (std::nothrow) CCompositionSession(
+        this, pic, CSA_READ_CARET, _publishedComposeDisplay);
+    if (session) {
+        HRESULT result = E_FAIL;
+        pic->RequestEditSession(_tid, session, TF_ES_SYNC | TF_ES_READ, &result);
+        session->Release();
+    }
+}
+
+bool CTextService::_EndComposition(ITfContext* pic, const std::wstring& text, int cursorOffset)
+{
+    if (pic == nullptr) return false;
     CCompositionSession* pSession = new (std::nothrow) CCompositionSession(this, pic, CSA_COMMIT, text, cursorOffset);
     if (pSession) {
         HRESULT hr = E_FAIL;
-        pic->RequestEditSession(_tid, pSession, TF_ES_SYNC | TF_ES_READWRITE, &hr);
+        HRESULT request = pic->RequestEditSession(_tid, pSession, TF_ES_SYNC | TF_ES_READWRITE, &hr);
+        const bool written = SUCCEEDED(request) && pSession->TextWritten();
         pSession->Release();
+        return written;
     }
+    return false;
 }
 
 void CTextService::_CancelComposition(ITfContext* pic)
@@ -912,24 +1158,53 @@ void CTextService::_CancelComposition(ITfContext* pic)
 
 void CTextService::_UpdateCandidates()
 {
+    DiagnosticSpan measurement(imeprivacy::DiagnosticEvent::Candidate);
+    ++_stateEpoch;
+    _pendingCommitId = 0;
     _candsAll.clear();
     _candPy.clear();
     _candRemain.clear();
     _page = 0;
     _sel = 0;
     if (_compose.empty()) return;
+    if (py::IsVMode(_compose)) {
+        auto vCands = py::GetVModeCandidates(_compose);
+        for (auto& vc : vCands) {
+            if (!vc.empty()) {
+                _candsAll.push_back(std::move(vc));
+                _candPy.emplace_back();
+                _candRemain.emplace_back();
+            }
+        }
+        if (_candsAll.empty()) {
+            _candsAll.emplace_back(_compose.begin(), _compose.end());
+            _candPy.emplace_back();
+            _candRemain.emplace_back();
+        }
+        measurement.result = S_OK;
+        return;
+    }
     try {
-        std::string ctx = _stepCommittedPy.empty() ? _lastCommittedPy : _stepCommittedPy;
-        TipCrumb("collect compose='%s' max=%d",
-             _compose.size() > 60 ? _compose.substr(0, 60).c_str() : _compose.c_str(),
-             py::kCandPerPage * kMaxPages);
-    _candsAll = py::CollectCandidatesEx(_engine, _lexicon, _compose, py::kCandPerPage * kMaxPages,
-                                            &_candPy, &_candRemain, ctx);
+        auto result = _windows.Query(_compose, py::kCandPerPage * kMaxPages);
+        measurement.result = result.status;
+        _lexicon.AddExplicitPhrases(_compose, result.candidates, py::kCandPerPage * kMaxPages, _lastCommittedPy);
+        for (auto& row : result.candidates) {
+            _candsAll.push_back(std::move(row.text));
+            _candPy.push_back(std::move(row.pinyin));
+            _candRemain.push_back(std::move(row.remaining));
+        }
+        // Failure/no Chinese match retains every raw byte. No retired dictionary
+        // or model participates; Enter/literal selection can always recover input.
+        if (_candsAll.empty()) {
+            _candsAll.emplace_back(_compose.begin(), _compose.end());
+            _candPy.emplace_back(); _candRemain.emplace_back();
+        }
     } catch (...) {
         _candsAll.clear();
         _candPy.clear();
         _candRemain.clear();
         TipLog(true, "[WARN] 单次候选生成异常，已安全容错降级");
+        measurement.result = E_FAIL;
     }
 }
 
@@ -943,7 +1218,7 @@ void CTextService::_ShowLexFailedNotice(ITfContext* pic)
     if (pic == nullptr) return;
     _candsAll.clear();
     _candPy.clear();
-    _candsAll.push_back(L"\u3010\u8bcd\u5e93\u672a\u52a0\u8f7d\u3011");   // 【词库未加载】
+    _candsAll.push_back(L"\u3010Windows\u62fc\u97f3\u8f6c\u6362\u4e0d\u53ef\u7528\u3011");
     _page = 0;
     _sel = 0;
     _ShowCandidatesWindow(pic);
@@ -967,6 +1242,8 @@ std::vector<std::wstring> CTextService::_PageItems() const
 
 void CTextService::_FlipPage(int delta)
 {
+    ++_stateEpoch;
+    _pendingCommitId = 0;
     int pc = _PageCount();
     if (pc <= 1) return;
     int p = _page + delta;
@@ -976,25 +1253,77 @@ void CTextService::_FlipPage(int delta)
     _sel = 0;
 }
 
-void CTextService::_CaretRectFallback(RECT* prc)
+void CTextService::_CaretRectFallback(ITfContext* pic, RECT* prc)
 {
-    // 兜底：Win32 经典插入符（UWP/自绘控件里不可靠，仅在主路径失败时用）
+    // 兜底 1：Win32 经典插入符（拒绝 Chromium/Electron/微信等自绘窗口返回的占位全零 rcCaret={0,0,0,0}，否则会跳到窗口左上角）
     GUITHREADINFO gti;
     ZeroMemory(&gti, sizeof(gti));
     gti.cbSize = sizeof(gti);
     if (GetGUIThreadInfo(0, &gti) && gti.hwndCaret != nullptr) {
-        POINT pt;
-        pt.x = gti.rcCaret.left;
-        pt.y = gti.rcCaret.bottom;
-        if (ClientToScreen(gti.hwndCaret, &pt)) {
-            prc->left = pt.x;
-            prc->top = pt.y;
-            prc->right = pt.x;
-            prc->bottom = pt.y + 16;
-            return;
+        const bool nonZeroLocal = !(gti.rcCaret.left == 0 && gti.rcCaret.top == 0 &&
+                                    gti.rcCaret.right == 0 && gti.rcCaret.bottom == 0);
+        if (nonZeroLocal) {
+            POINT top = { gti.rcCaret.left, gti.rcCaret.top };
+            POINT bottom = { gti.rcCaret.right, gti.rcCaret.bottom };
+            if (ClientToScreen(gti.hwndCaret, &top) && ClientToScreen(gti.hwndCaret, &bottom)) {
+                RECT screenRc = { top.x, top.y, bottom.x >= top.x ? bottom.x : top.x, bottom.y > top.y ? bottom.y : top.y + 18 };
+                if (IsPlausibleScreenCaretRect(screenRc)) {
+                    *prc = screenRc;
+                    return;
+                }
+            }
+        }
+    }
+    // 兜底 2：当前 TSF 视图的编辑区域外接矩形（避免首次排版失败直接飞到屏幕 (100,100)）
+    if (pic != nullptr) {
+        ITfContextView* pView = nullptr;
+        if (SUCCEEDED(pic->GetActiveView(&pView)) && pView != nullptr) {
+            RECT viewRc = { 0, 0, 0, 0 };
+            if (SUCCEEDED(pView->GetScreenExt(&viewRc)) &&
+                viewRc.right > viewRc.left && viewRc.bottom > viewRc.top) {
+                RECT anchor = { viewRc.left + 8, viewRc.top + 8, viewRc.left + 8, (std::min)(viewRc.bottom, viewRc.top + 26) };
+                if (IsPlausibleScreenCaretRect(anchor)) {
+                    *prc = NormalizeCaretRect(anchor);
+                    pView->Release();
+                    return;
+                }
+            }
+            pView->Release();
         }
     }
     prc->left = 100; prc->top = 100; prc->right = 100; prc->bottom = 116;
+}
+
+void CTextService::_ResolveCaretRect(ITfContext* pic, const TfEditCookie* existingCookie, RECT* prc)
+{
+    RECT caret = { 100, 100, 100, 116 };
+    BOOL haveCaret = FALSE;
+    if (existingCookie) {
+        auto* measurement = new(std::nothrow) CTextExtSession(this, pic, &caret, &haveCaret);
+        if (measurement) {
+            measurement->DoEditSession(*existingCookie);
+            measurement->Release();
+        }
+    } else {
+        haveCaret = _QueryCaretRect(pic, &caret);
+    }
+    const void* ctxKey = CanonicalContextKey(pic);
+    if (haveCaret && IsPlausibleScreenCaretRect(caret)) {
+        caret = NormalizeCaretRect(caret);
+        _lastCaretRect = caret;
+        _lastCaretContextKey = ctxKey;
+        _hasLastCaret = true;
+        *prc = caret;
+        return;
+    }
+    // 同焦点上下文内瞬时 GetTextExt 失败（TS_E_NOLAYOUT / {0,0,0,0}）时，复用最近一次有效插入符，绝不乱跳
+    if (_hasLastCaret && ctxKey != nullptr && ctxKey == _lastCaretContextKey &&
+        IsPlausibleScreenCaretRect(_lastCaretRect)) {
+        *prc = _lastCaretRect;
+        return;
+    }
+    _CaretRectFallback(pic, &caret);
+    *prc = caret;
 }
 
 BOOL CTextService::_QueryCaretRect(ITfContext* pic, RECT* prc)
@@ -1014,8 +1343,9 @@ BOOL CTextService::_QueryCaretRect(ITfContext* pic, RECT* prc)
     return FALSE;
 }
 
-void CTextService::_ShowCandidatesWindow(ITfContext* pic)
+void CTextService::_ShowCandidatesWindow(ITfContext* pic, const TfEditCookie* existingCookie)
 {
+    _RememberShownContext(pic);
     py::CandSpec spec;
     spec.items = _PageItems();
     // 顶部拼音回显：智能音节切分展示（对齐微软拼音 "hai'shi"）
@@ -1033,6 +1363,9 @@ void CTextService::_ShowCandidatesWindow(ITfContext* pic)
     spec.page = _page + 1;
     spec.pages = _PageCount();
     spec.mode = _enMode ? L"\u82f1" : L"\u4e2d";     // 页脚模式指示（Shift+空格 切换）
+    spec.undoAvailable = _CanUndoLearning();
+    spec.undoToken = spec.undoAvailable ? _lastUndoToken : 0;
+    spec.undoResult = _undoResult;
     int start = _page * py::kCandPerPage;
     for (size_t i = 0; i < spec.items.size(); ++i) {
         size_t g = (size_t)start + i;
@@ -1052,11 +1385,7 @@ void CTextService::_ShowCandidatesWindow(ITfContext* pic)
     spec.staleNotice = (_staleImage && !_staleNoticeShown);   // 版本自检：每进程只提示一次
 
     RECT caret = { 100, 100, 100, 116 };
-    if (_QueryCaretRect(pic, &caret)) {
-        // 主路径：TSF 给的组合串/选区屏幕矩形
-    } else {
-        _CaretRectFallback(&caret);
-    }
+    _ResolveCaretRect(pic, existingCookie, &caret);
 
     // 位置/尺寸由候选窗按插入符所在显示器工作区夹取（多屏/负坐标/贴边一律不出屏）
     _candWin.Show(nullptr, caret, spec);
@@ -1081,6 +1410,8 @@ void CTextService::_ShowCandidatesWindow(ITfContext* pic)
 void CTextService::_HideCandidatesWindow()
 {
     _candWin.Hide();
+    if (_shownContext) { _shownContext->Release(); _shownContext = nullptr; }
+    if (_shownAnchor) { _shownAnchor->Release(); _shownAnchor = nullptr; }
 }
 
 void CTextService::_ClearAssoc()
@@ -1091,6 +1422,7 @@ void CTextService::_ClearAssoc()
 // 联想窗：上屏后立刻给"下一词候选"（无数字前缀；Tab 上屏、Esc 关闭、任意键继续正常输入）
 void CTextService::_ShowAssocWindow(ITfContext* pic)
 {
+    _RememberShownContext(pic);
     if (_assoc.empty()) return;
     py::CandSpec spec;
     spec.items = _assoc;
@@ -1101,167 +1433,1170 @@ void CTextService::_ShowAssocWindow(ITfContext* pic)
     spec.noIndex = true;
 
     RECT caret = { 100, 100, 100, 116 };
-    if (!_QueryCaretRect(pic, &caret)) _CaretRectFallback(&caret);
+    _ResolveCaretRect(pic, nullptr, &caret);
     _candWin.Show(nullptr, caret, spec);
-    TipLog(false, "[assoc] n=%d top=%s", (int)_assoc.size(), Utf8Of(_assoc[0]).c_str());
+    imeprivacy::WriteDiagnosticEvent(g_hInst, imeprivacy::DiagnosticEvent::Association);
+}
+
+// ================= 剪贴板历史面板 =================
+// Ctrl+Shift+V 呼出，最高优先级：中/英模式、组合中、历史为空时都由输入法接管，不交给应用。
+// 历史为空时显示不可上屏的“暂无记录”占位；组合中上屏则以剪贴板文本替换组合串。
+// 面板打开时：数字键/空格/回车上屏，方向键选择，[ ] - = PgUp/PgDn 翻页，
+// Delete 删除当前条、Shift+Delete 清空全部，Esc 或再按 Ctrl+Shift+V 关闭；其他键关闭面板后照常处理。
+// 上屏走联想同款事务（association），不进入任何个人学习表。
+bool CTextService::_IsClipboardHotkey(WPARAM vk, bool ctrl, bool shift, bool alt)
+{
+    return vk == 'V' && ctrl && shift && !alt;
+}
+
+std::wstring CTextService::_ClipboardPath() const
+{
+    return _clipboardPathOverride.empty() ? clipboard::DefaultPath() : _clipboardPathOverride;
+}
+
+static bool ClipboardModifierVk(WPARAM vk)
+{
+    return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_CONTROL || vk == VK_LCONTROL ||
+           vk == VK_RCONTROL || vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN;
+}
+
+bool CTextService::_ClipboardWantsKey(WPARAM vk) const
+{
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (_clip.empty()) {
+        // 最高优先级：Ctrl+Shift+V 始终由输入法接管（无论是否正在组合、是否有历史）
+        return _IsClipboardHotkey(vk, ctrl, shift, alt);
+    }
+    if (ClipboardModifierVk(vk)) return false;
+    if (_IsClipboardHotkey(vk, ctrl, shift, alt)) return true;
+    if (ctrl || alt) return false;
+    const int per = py::kCandPerPage;
+    const int pageStart = (_clipSel / per) * per;
+    if (vk >= '1' && vk <= '9') return pageStart + (int)(vk - '1') < (int)_clip.size() && (int)(vk - '1') < per;
+    switch (vk) {
+    case VK_SPACE: case VK_RETURN: case VK_ESCAPE:
+    case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
+    case VK_PRIOR: case VK_NEXT: case VK_OEM_4: case VK_OEM_6: case VK_OEM_MINUS: case VK_OEM_PLUS:
+    case VK_DELETE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool CTextService::_OpenClipboardPanel(ITfContext* pic)
+{
+    if (!pic) return false;
+    std::vector<clipboard::Entry> entries;
+    { clipboard::FileLock lock; clipboard::Load(_ClipboardPath(), entries); }
+    _ClearAssoc();
+    _clip.clear();
+    _clipEmpty = entries.empty();
+    if (_clipEmpty) _clip.push_back(L"（剪贴板暂无记录）");   // 占位提示，不可上屏
+    for (auto& e : entries) _clip.push_back(std::move(e.text));
+    _clipSel = 0;
+    _ShowClipboardWindow(pic);
+    return true;
+}
+
+void CTextService::_CloseClipboardPanel(ITfContext* pic)
+{
+    if (_clip.empty()) return;
+    _clip.clear();
+    _clipSel = 0;
+    _clipEmpty = false;
+    // 组合中呼出的面板：关闭后恢复拼音候选；否则隐藏候选窗
+    if (pic && !_compose.empty() && !_candsAll.empty()) _ShowCandidatesWindow(pic);
+    else _HideCandidatesWindow();
+}
+
+void CTextService::_ShowClipboardWindow(ITfContext* pic)
+{
+    if (_clip.empty()) { _HideCandidatesWindow(); return; }
+    _RememberShownContext(pic);
+    const int per = py::kCandPerPage;
+    if (_clipSel < 0) _clipSel = 0;
+    if (_clipSel >= (int)_clip.size()) _clipSel = (int)_clip.size() - 1;
+    const int page = _clipSel / per;
+    py::CandSpec spec;
+    for (int i = page * per; i < (int)_clip.size() && i < (page + 1) * per; ++i)
+        spec.items.push_back(clipboard::Preview(_clip[(size_t)i]));
+    spec.cur = _clipSel - page * per;
+    spec.page = page + 1;
+    spec.pages = ((int)_clip.size() + per - 1) / per;
+    spec.mode = _enMode ? L"\u82f1" : L"\u4e2d";
+    spec.clipboard = true;
+    spec.clipboardEmpty = _clipEmpty;
+    RECT caret = { 100, 100, 100, 116 };
+    _ResolveCaretRect(pic, nullptr, &caret);
+    _candWin.Show(nullptr, caret, spec);
+}
+
+void CTextService::_CommitClipboard(ITfContext* pic, int index, bool fromMouse)
+{
+    if (!pic || index < 0 || index >= (int)_clip.size()) return;
+    if (_clipEmpty) { _CloseClipboardPanel(pic); return; }   // 占位提示不上屏
+    CommitSnapshot snapshot;
+    snapshot.text = _clip[(size_t)index];
+    snapshot.explicitSelection = true;
+    snapshot.association = true;   // 不学习、不记录上文，提交后关闭面板
+    _RequestCandidateCommit(pic, snapshot, fromMouse);
+}
+
+bool CTextService::_HandleClipboardKey(ITfContext* pic, WPARAM vk)
+{
+    if (!_ClipboardWantsKey(vk)) {
+        if (!_clip.empty() && !ClipboardModifierVk(vk)) _CloseClipboardPanel(pic);
+        return false;
+    }
+    if (_clip.empty()) return _OpenClipboardPanel(pic);
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const int per = py::kCandPerPage;
+    const int count = (int)_clip.size();
+    const int pages = (count + per - 1) / per;
+    const int page = _clipSel / per;
+    if (vk == 'V') { _CloseClipboardPanel(pic); return true; } // 再按 Ctrl+Shift+V 关闭
+    if (vk >= '1' && vk <= '9') { _CommitClipboard(pic, page * per + (int)(vk - '1'), false); return true; }
+    switch (vk) {
+    case VK_SPACE: case VK_RETURN: _CommitClipboard(pic, _clipSel, false); return true;
+    case VK_ESCAPE: _CloseClipboardPanel(pic); return true;
+    case VK_UP: case VK_LEFT: if (_clipSel > 0) --_clipSel; break;
+    case VK_DOWN: case VK_RIGHT: if (_clipSel + 1 < count) ++_clipSel; break;
+    case VK_PRIOR: case VK_OEM_4: case VK_OEM_MINUS: if (page > 0) _clipSel = (page - 1) * per; break;
+    case VK_NEXT: case VK_OEM_6: case VK_OEM_PLUS: if (page + 1 < pages) _clipSel = (page + 1) * per; break;
+    case VK_DELETE: {
+        if (_clipEmpty) break;
+        const std::wstring target = _clip[(size_t)_clipSel];
+        {
+            clipboard::FileLock lock;
+            std::vector<clipboard::Entry> entries;
+            clipboard::Load(_ClipboardPath(), entries);
+            if (shift) entries.clear();
+            else entries.erase(std::remove_if(entries.begin(), entries.end(),
+                [&](const clipboard::Entry& e) { return e.text == target; }), entries.end());
+            clipboard::Save(_ClipboardPath(), entries);
+        }
+        if (shift) _clip.clear();
+        else _clip.erase(_clip.begin() + _clipSel);
+        if (_clip.empty()) { _clipSel = 0; _clip.push_back(L"（剪贴板暂无记录）"); _clipEmpty = true; _ShowClipboardWindow(pic); return true; }
+        if (_clipSel >= (int)_clip.size()) _clipSel = (int)_clip.size() - 1;
+        break;
+    }
+    default:
+        break;
+    }
+    _ShowClipboardWindow(pic);
+    return true;
 }
 
 // 鼠标点选候选（对齐微软拼音：点哪上屏哪、且算"显式选择"会进学习表）。
 // 点击发生在候选窗自己的消息循环里（仍是 TIP 线程），焦点上下文要现取。
-void CTextService::_OnCandidatePicked(int pageIdx)
+bool CTextService::_IsFocusedContext(ITfContext* context) const
 {
-    if (pageIdx < 0 || pageIdx >= (int)_PageItems().size()) return;
-    ITfDocumentMgr* pdm = nullptr;
-    ITfContext* pic = nullptr;
-    if (_pTIM != nullptr && SUCCEEDED(_pTIM->GetFocus(&pdm)) && pdm != nullptr) {
-        pdm->GetTop(&pic);
-        pdm->Release();
-    }
-    if (pic == nullptr) return;
-    TipLog(false, "[mouse] pick pageIdx=%d -> global=%d", pageIdx, _page * py::kCandPerPage + pageIdx);
-    _CommitGlobal(pic, _page * py::kCandPerPage + pageIdx, true);   // 与数字键同一路径（含学习闸门）
-    pic->Release();
+    if (!_pTIM || !context || !_tid) return false;
+    ITfDocumentMgr* doc = nullptr;
+    ITfContext* focused = nullptr;
+    if (SUCCEEDED(_pTIM->GetFocus(&doc)) && doc) { doc->GetTop(&focused); doc->Release(); }
+    const bool same = SameContext(focused, context);
+    if (focused) focused->Release();
+    return same;
 }
 
-void CTextService::_CommitText(ITfContext* pic, const std::wstring& text, int cursorOffset)
+bool CTextService::_PrepareInputContext(ITfContext* context)
 {
-    if (pic == nullptr || text.empty()) return;
-    _EndComposition(pic, text, cursorOffset);
+    const bool editable = IMECanEdit(context, _pTIM) && (!_pTIM || _IsFocusedContext(context));
+    ITfContext* owner = _compositionContext ? _compositionContext :
+                       (_shownContext ? _shownContext : _lastCommitContext);
+    // A late callback from another context must pass through without cancelling
+    // the input that still belongs to the currently focused editor.
+    if (!editable && context && owner && !SameContext(owner, context) && _IsFocusedContext(owner))
+        return false;
+    const bool changed = (_compositionContext && !SameContext(_compositionContext, context)) ||
+                         (_shownContext && !SameContext(_shownContext, context)) ||
+                         (_lastCommitContext && !SameContext(_lastCommitContext, context));
+    if (!editable || changed) {
+        // Some editors refuse StartComposition. The shown candidate still owns
+        // a context, and its buffered input must never be committed into the
+        // next field. Invalidate queued clicks before releasing those owners.
+        _ResetComposition();
+        _ReleaseCompositionReference();
+        _ClearCommitReceipt();
+        _lastCommittedPy.clear();
+        _ClearAssoc();
+        _hasLastCaret = false;
+        _lastCaretContextKey = nullptr;
+        _HideCandidatesWindow();
+    }
+    return editable;
 }
 
-void CTextService::_CommitGlobal(ITfContext* pic, int globalIdx, bool explicitSel)
+void CTextService::_RememberShownContext(ITfContext* context)
 {
-    if (globalIdx < 0 || globalIdx >= (int)_candsAll.size()) return;
-    std::wstring out = _candsAll[globalIdx];
-    std::string py = (globalIdx < (int)_candPy.size()) ? _candPy[globalIdx] : _compose;   // 所选候选的拼音串
-
-    // 前缀候选（2026-09-25 P0）：只上屏这一段，剩余拼音留在组合串继续打（分步选择）
-    std::string remain = (globalIdx < (int)_candRemain.size()) ? _candRemain[globalIdx] : std::string();
-    if (!remain.empty()) {
-        if (!_dllDir.empty()) csc::CommitSeq(_dllDir, out, nullptr, nullptr);   // 上屏照常落 CSC 日志
-        _CommitText(pic, out);
-        _stepCommittedText += out;
-        if (!_stepCommittedPy.empty()) _stepCommittedPy += " ";
-        _stepCommittedPy += py;
-        std::string next;
-        for (size_t i = 0; i < remain.size(); ++i)
-            if (remain[i] != ' ') next += remain[i];                            // 音节串 -> 字母串
-        _compose = next;
-        _UpdateComposition(pic);                                               // 光标处更新剩余拼音
-        _UpdateCandidates();
-        _ShowCandidatesWindow(pic);                                            // 继续显示剩余拼音的候选
-        TipLog(false, "[step] \u4e0a\u5c4f %s \u5269\u4f59=%s cands=%d",
-               Utf8Of(out).c_str(), _compose.c_str(), (int)_candsAll.size());
-        return;                                       // 按键已被上层吃掉（OnKeyDown 里设的）
+    if (_shownContext && context && !SameContext(_shownContext, context)) {
+        _hasLastCaret = false;
+        _lastCaretContextKey = nullptr;
     }
+    if (context) context->AddRef();
+    if (_shownContext) _shownContext->Release();
+    _shownContext = context;
+    if (_shownAnchor) { _shownAnchor->Release(); _shownAnchor = nullptr; }
+}
 
-    _stepCommittedText += out;
-    if (!_stepCommittedPy.empty()) _stepCommittedPy += " ";
-    _stepCommittedPy += py;
+void CTextService::_ReleaseCompositionReference()
+{
+    _publishedCompose.clear();
+    _publishedComposeDisplay.clear();
+    ITfComposition* composition = _pComposition;
+    _pComposition = nullptr;
+    if (composition) composition->Release();
+    if (_compositionContext) { _compositionContext->Release(); _compositionContext = nullptr; }
+}
 
-    // CSC 日志：无论学不学都要落（助手据此纠错与判定），一次追加
-    std::string cscSeq, cscTicks;
-    if (!_dllDir.empty()) csc::CommitSeq(_dllDir, out, &cscSeq, &cscTicks);
+static ULONGLONG RollbackHash(const wchar_t* text, size_t count)
+{
+    ULONGLONG hash = 1469598103934665603ULL;
+    for (size_t i = 0; i < count; ++i) { hash ^= static_cast<unsigned short>(text[i]); hash *= 1099511628211ULL; }
+    return hash;
+}
 
-    // 记忆与学习决策：
-    // 用户自造词/记忆词（>=2字多字词或分步连打整词）：空格确认与显式选择均学入，实现记忆验证加速！
-    // 只有在被 CSC 黑名单拦截时才不入库。
-    bool isBlocked = (!_dllDir.empty() && csc::IsBlockedText(_dllDir, out));
-    if (!isBlocked) {
-        if (_stepCommittedText.size() >= 2 && !_stepCommittedPy.empty()) {
-            _lexicon.LearnWord(_stepCommittedPy, _stepCommittedText);
-            TipLog(true, "[user_word] learn py=%s text=%s count=%zu (by=%s)",
-                   _stepCommittedPy.c_str(), Utf8Of(_stepCommittedText).c_str(),
-                   _lexicon.UserWordCount(), explicitSel ? "explicit" : "space");
-        } else if (_stepCommittedText.size() == 1 && !_stepCommittedPy.empty()) {
-            // 单字学习防污染：只有显式选择（按数字键翻页）或输入完整拼音（如打 "lai" 选 "来"）时，
-            // 才更新该声母的个性化偏好；单字母盲打按空格被动上屏绝不覆盖声母偏好！
-            if (explicitSel || _compose.size() >= 2) {
-                char init = _stepCommittedPy[0];
-                if (init >= 'A' && init <= 'Z') init = (char)(init - 'A' + 'a');
-                if (init >= 'a' && init <= 'z') {
-                    _lexicon.LearnInitialChar(init, _stepCommittedText);
-                    TipLog(true, "[initial_char] learn '%c' -> %s", init, Utf8Of(_stepCommittedText).c_str());
+// Only the latest owned committed range is read, up to 128 UTF-16 units. The
+// fingerprint, not a surrounding document sample, survives this function.
+static bool ReadRollbackFingerprint(ITfRange* range, TfEditCookie ec, ULONGLONG& hash, ULONG& count)
+{
+    imepunct::Range cursor;
+    if (!range || FAILED(range->Clone(cursor.Out())) || !cursor.value) return false;
+    wchar_t text[129] = {}; count = 0;
+    const HRESULT hr = cursor->GetText(ec, TF_TF_MOVESTART, text, _countof(text), &count);
+    LONG remaining = 1;
+    const bool complete = SUCCEEDED(hr) && count <= 128 &&
+        SUCCEEDED(cursor->CompareStart(ec, range, TF_ANCHOR_END, &remaining)) && remaining == 0;
+    if (complete) hash = RollbackHash(text, count);
+    SecureZeroMemory(text, sizeof(text));
+    return complete;
+}
+
+class CLearningEditObserver final : public ITfTextEditSink {
+public:
+    explicit CLearningEditObserver(CTextService* service) : _service(service) { InterlockedIncrement(&g_cRefDll); }
+    ~CLearningEditObserver() { InterlockedDecrement(&g_cRefDll); }
+    void Detach() { _service = nullptr; }
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) {
+        if (!out) return E_INVALIDARG; *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfTextEditSink) return E_NOINTERFACE;
+        *out = static_cast<ITfTextEditSink*>(this); AddRef(); return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&_refs); }
+    STDMETHODIMP_(ULONG) Release() { LONG refs = InterlockedDecrement(&_refs); if (!refs) delete this; return refs; }
+    STDMETHODIMP OnEndEdit(ITfContext* context, TfEditCookie ec, ITfEditRecord* record) {
+        AddRef(); CTextService* service = _service;
+        if (service) service->AddRef();
+        try { if (service) service->_OnObservedTextEdit(context, ec, record); } catch (...) {}
+        if (service) service->Release();
+        Release(); return S_OK;
+    }
+private:
+    LONG _refs = 1;
+    CTextService* _service; // Detached before unadvising; no context/service reference cycle.
+};
+
+void CTextService::_StopAutomaticRollback()
+{
+    if (_learningEditObserver) static_cast<CLearningEditObserver*>(_learningEditObserver)->Detach();
+    if (_learningEditSource && _learningEditCookie != TF_INVALID_COOKIE)
+        _learningEditSource->UnadviseSink(_learningEditCookie);
+    if (_learningEditSource) _learningEditSource->Release();
+    if (_learningEditObserver) _learningEditObserver->Release();
+    if (_autoRollbackRange) _autoRollbackRange->Release();
+    _learningEditSource = nullptr; _learningEditObserver = nullptr;
+    _learningEditCookie = TF_INVALID_COOKIE; _autoRollbackRange = nullptr;
+    _autoRollbackToken = 0; _autoRollbackIntent = 0; _autoRollbackVerified = false;
+    _autoRollbackTick = 0; _autoRollbackArmedTick = 0;
+}
+
+void CTextService::_ClearCommitReceipt()
+{
+    _StopAutomaticRollback();
+    if (_lastCommitContext) _lastCommitContext->Release();
+    if (_lastCommitRange) _lastCommitRange->Release();
+    _lastCommitContext = nullptr;
+    _lastCommitRange = nullptr;
+    _lastCommitId = 0;
+    _lastLearningReceipts.clear();
+    _lastUndoToken = 0;
+    _pendingUndoToken = 0;
+}
+
+void CTextService::_TrackAutomaticRollback(ITfContext* context, TfEditCookie ec,
+                                          const CommitSnapshot& snapshot, ITfRange* range)
+{
+    if (!snapshot.automaticRollback || !_lastUndoToken || _lastLearningReceipts.empty() ||
+        !context || !range || snapshot.text.empty() || snapshot.text.size() > 128) return;
+    TF_STATUS status = {};
+    if (FAILED(context->GetStatus(&status)) || (status.dwStaticFlags & TS_SS_TRANSITORY)) return;
+    ULONGLONG hash = 0; ULONG count = 0;
+    if (!ReadRollbackFingerprint(range, ec, hash, count) || count != snapshot.text.size() ||
+        hash != RollbackHash(snapshot.text.data(), snapshot.text.size())) return;
+    if (FAILED(range->Clone(&_autoRollbackRange)) || !_autoRollbackRange ||
+        FAILED(_autoRollbackRange->SetGravity(ec, TF_GRAVITY_BACKWARD, TF_GRAVITY_FORWARD)) ||
+        FAILED(context->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&_learningEditSource))) ||
+        !_learningEditSource) { _StopAutomaticRollback(); return; }
+    auto* observer = new(std::nothrow) CLearningEditObserver(this);
+    if (!observer) { _StopAutomaticRollback(); return; }
+    _learningEditObserver = observer;
+    if (FAILED(_learningEditSource->AdviseSink(IID_ITfTextEditSink, observer, &_learningEditCookie)) ||
+        _learningEditCookie == TF_INVALID_COOKIE) { _StopAutomaticRollback(); return; }
+    _autoRollbackToken = _lastUndoToken; _autoRollbackTick = GetTickCount64();
+    _autoRollbackHash = hash; _autoRollbackLength = count;
+    size_t prefixLength = snapshot.text.size() - 1;
+    if (prefixLength && snapshot.text[prefixLength] >= 0xdc00 && snapshot.text[prefixLength] <= 0xdfff &&
+        snapshot.text[prefixLength-1] >= 0xd800 && snapshot.text[prefixLength-1] <= 0xdbff) --prefixLength;
+    _autoRollbackPrefixHash = RollbackHash(snapshot.text.data(), prefixLength);
+    _autoRollbackRestoreKnown = snapshot.restoreKnown;
+    _autoRollbackRestoreHash = snapshot.restoreHash;
+    _autoRollbackRestoreLength = snapshot.restoreLength;
+}
+
+class CRollbackIntentSession final : public ITfEditSession {
+public:
+    CRollbackIntentSession(CTextService* service,ITfContext* context,unsigned intent)
+        :_service(service),_context(context),_intent(intent),_token(service->_autoRollbackToken) {
+        _service->AddRef(); _context->AddRef(); InterlockedIncrement(&g_cRefDll);
+    }
+    ~CRollbackIntentSession(){_context->Release();_service->Release();InterlockedDecrement(&g_cRefDll);}
+    STDMETHODIMP QueryInterface(REFIID iid,void** out){if(!out)return E_INVALIDARG;*out=nullptr;
+        if(iid!=IID_IUnknown&&iid!=IID_ITfEditSession)return E_NOINTERFACE;*out=static_cast<ITfEditSession*>(this);AddRef();return S_OK;}
+    STDMETHODIMP_(ULONG) AddRef(){return InterlockedIncrement(&_refs);}
+    STDMETHODIMP_(ULONG) Release(){LONG refs=InterlockedDecrement(&_refs);if(!refs)delete this;return refs;}
+    STDMETHODIMP DoEditSession(TfEditCookie ec){
+        if(!_token||_service->_autoRollbackToken!=_token||!_service->_autoRollbackRange||
+            !_service->_IsFocusedContext(_context)||!SameContext(_context,_service->_lastCommitContext)||
+            !imeprivacy::ReadLearningPolicy(_context,ec,_service->_autoRollbackRange).mayLearn)return E_ABORT;
+        TF_SELECTION selection{};ULONG fetched=0;LONG start=1,end=1;
+        const bool atEnd=SUCCEEDED(_context->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selection,&fetched))&&
+            fetched==1&&selection.range&&
+            SUCCEEDED(selection.range->CompareStart(ec,_service->_autoRollbackRange,TF_ANCHOR_END,&start))&&
+            SUCCEEDED(selection.range->CompareEnd(ec,_service->_autoRollbackRange,TF_ANCHOR_END,&end))&&start==0&&end==0;
+        if(selection.range)selection.range->Release();
+        ULONGLONG hash=0;ULONG count=0;
+        if(!atEnd||!ReadRollbackFingerprint(_service->_autoRollbackRange,ec,hash,count)||
+            count!=_service->_autoRollbackLength||hash!=_service->_autoRollbackHash)return E_ABORT;
+        _service->_autoRollbackIntent=_intent;_service->_autoRollbackArmedTick=GetTickCount64();return S_OK;
+    }
+private:
+    LONG _refs=1;CTextService* _service;ITfContext* _context;unsigned _intent;unsigned long _token;
+};
+
+void CTextService::_ObserveRollbackKey(ITfContext* context, WPARAM key, LPARAM flags)
+{
+    if (!_autoRollbackRange) return;
+    if (GetTickCount64()-_autoRollbackTick>5000 || !_compose.empty() ||
+        !_IsFocusedContext(context) || !SameContext(context,_lastCommitContext)) { _StopAutomaticRollback(); return; }
+    const bool ctrl = (_shortcutKeys.held & 7u) != 0 || (GetKeyState(VK_CONTROL)&0x8000) != 0;
+    const bool other = (_shortcutKeys.held & ~7u) != 0 || (flags&(LPARAM(1)<<29)) != 0 ||
+        (GetKeyState(VK_MENU)&0x8000) || (GetKeyState(VK_LWIN)&0x8000) || (GetKeyState(VK_RWIN)&0x8000);
+    const unsigned intent = !other && key==VK_BACK && !ctrl ? 1 : (!other && key=='Z' && ctrl ? 2 : 0);
+    if (!intent) { if (!ShortcutKeys::Bit(key)) _StopAutomaticRollback(); return; }
+    _autoRollbackIntent=0;_autoRollbackArmedTick=0;
+    auto* session=new(std::nothrow) CRollbackIntentSession(this,context,intent);
+    if(!session)return;
+    HRESULT hr=E_FAIL;context->RequestEditSession(_tid,session,TF_ES_SYNC|TF_ES_READ,&hr);session->Release();
+}
+
+void CTextService::_OnObservedTextEdit(ITfContext* context,TfEditCookie ec,ITfEditRecord* record)
+{
+    if(!_autoRollbackRange||!record||!_autoRollbackIntent||!_autoRollbackToken||
+        _autoRollbackToken!=_lastUndoToken||GetTickCount64()-_autoRollbackTick>5000||
+        GetTickCount64()-_autoRollbackArmedTick>1000||!_IsFocusedContext(context)||
+        !SameContext(context,_lastCommitContext))return;
+    BOOL mine=TRUE;
+    if(FAILED(context->InWriteSession(_tid,&mine))||mine)return;
+    // Scope is checked before any content access. Unknown/private scopes stop observation.
+    if(!imeprivacy::ReadLearningPolicy(context,ec,_autoRollbackRange).mayLearn){_StopAutomaticRollback();return;}
+    IEnumTfRanges* updates=nullptr;
+    if(FAILED(record->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT,nullptr,0,&updates))||!updates)return;
+    bool touched=false;ULONG fetched=0;ITfRange* changed=nullptr;
+    for(unsigned n=0;n<32 && SUCCEEDED(updates->Next(1,&changed,&fetched)) && fetched==1;++n){
+        LONG first=1,last=-1;
+        if(changed&&SUCCEEDED(changed->CompareStart(ec,_autoRollbackRange,TF_ANCHOR_END,&first))&&
+            SUCCEEDED(changed->CompareEnd(ec,_autoRollbackRange,TF_ANCHOR_START,&last))&&first<=0&&last>=0)touched=true;
+        if(changed)changed->Release();changed=nullptr;
+        if(touched)break;
+    }
+    if(changed)changed->Release();updates->Release();
+    if(!touched)return;
+    TF_SELECTION selection{};ULONG selected=0;LONG first=1,last=1;
+    const bool caret=SUCCEEDED(context->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selection,&selected))&&selected==1&&selection.range&&
+        SUCCEEDED(selection.range->CompareStart(ec,_autoRollbackRange,TF_ANCHOR_END,&first))&&
+        SUCCEEDED(selection.range->CompareEnd(ec,_autoRollbackRange,TF_ANCHOR_END,&last))&&first==0&&last==0;
+    if(selection.range)selection.range->Release();
+    ULONGLONG hash=0;ULONG length=0;
+    const bool read=caret&&ReadRollbackFingerprint(_autoRollbackRange,ec,hash,length);
+    const bool deleted=read&&length<_autoRollbackLength&&hash==_autoRollbackPrefixHash&&
+        (_autoRollbackLength-length==1||_autoRollbackLength-length==2);
+    const bool restored=read&&_autoRollbackRestoreKnown&&length==_autoRollbackRestoreLength&&hash==_autoRollbackRestoreHash;
+    const unsigned intent=_autoRollbackIntent;_autoRollbackIntent=0;
+    if((intent==1&&deleted)||(intent==2&&restored)){
+        _autoRollbackVerified=true;
+        _RequestLearningUndo(_autoRollbackToken,true);
+    }else _StopAutomaticRollback();
+}
+
+bool CTextService::_CanUndoLearning() const
+{
+    return _lastCommitId && _lastUndoToken && !_lastLearningReceipts.empty() &&
+           !_pendingCommitId && !_pendingUndoToken && !_memoryReloadPending &&
+           _learningStorageReady && _learningBlocklistReady &&
+           _IsFocusedContext(_lastCommitContext);
+}
+
+// A menu action retracts its own learning events. It does not guess whether the
+// user pressed the host application's Undo, and never writes committed text.
+class CLearningUndoSession final : public ITfEditSession {
+public:
+    CLearningUndoSession(CTextService* service, ITfContext* context, unsigned long token, bool automatic)
+        : _service(service), _context(context), _token(token), _epoch(service->_stateEpoch),
+          _commitId(service->_lastCommitId), _anchor(automatic ? nullptr : service->_shownAnchor), _automatic(automatic) {
+        _service->AddRef(); _context->AddRef();
+        if (_anchor) _anchor->AddRef();
+        InterlockedIncrement(&g_cRefDll);
+    }
+    ~CLearningUndoSession() {
+        if (_anchor) _anchor->Release();
+        _context->Release(); _service->Release();
+        InterlockedDecrement(&g_cRefDll);
+    }
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) {
+        if (!out) return E_INVALIDARG;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
+        *out = static_cast<ITfEditSession*>(this); AddRef(); return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&_refs); }
+    STDMETHODIMP_(ULONG) Release() { LONG refs = InterlockedDecrement(&_refs); if (!refs) delete this; return refs; }
+    STDMETHODIMP DoEditSession(TfEditCookie ec) {
+        try { return Execute(ec); }
+        catch (...) {
+            if (_service->_pendingUndoToken == _token) _service->_pendingUndoToken = 0;
+            return E_FAIL;
+        }
+    }
+private:
+    HRESULT Execute(TfEditCookie ec) {
+        const bool current = _service->_pendingUndoToken == _token &&
+            _service->_lastUndoToken == _token && _service->_lastCommitId == _commitId &&
+            _service->_stateEpoch == _epoch && !_service->_pendingCommitId &&
+            _service->_IsFocusedContext(_context) && !_service->_memoryReloadPending &&
+            SameContext(_service->_lastCommitContext, _context) && IMECanEdit(_context, _service->_pTIM) &&
+            (!_automatic || (_service->_autoRollbackVerified && _service->_autoRollbackToken == _token));
+        if (!current) {
+            if (_service->_pendingUndoToken == _token) _service->_pendingUndoToken = 0;
+            return E_ABORT;
+        }
+        if (_anchor) {
+            TF_SELECTION selection = {}; ULONG fetched = 0;
+            LONG start = 1, end = 1;
+            const bool same = SUCCEEDED(_context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) &&
+                fetched == 1 && selection.range &&
+                SUCCEEDED(_anchor->CompareStart(ec, selection.range, TF_ANCHOR_START, &start)) &&
+                SUCCEEDED(_anchor->CompareEnd(ec, selection.range, TF_ANCHOR_END, &end)) && start == 0 && end == 0;
+            if (selection.range) selection.range->Release();
+            if (!same) {
+                _service->_LearningUndoCompleted(_context, ec, _token, "expired", true);
+                return E_ABORT;
+            }
+        }
+        const auto policy = imeprivacy::ReadLearningPolicy(_context, ec, nullptr);
+        if (!policy.mayLearn) {
+            _service->_LearningUndoCompleted(_context, ec, _token, "private", true);
+            return E_ABORT;
+        }
+        // Explicit, infrequent command: refresh generations/revisions here, never
+        // from the typing path. Other processes' clear/forget cannot be undone.
+        bool ready = _service->_learningStorageReady && _service->_learningBlocklistReady;
+        if (!_automatic) {
+            ready = _service->_RefreshLearningBlocklist();
+            if (!_service->_learnPath.empty()) ready = _service->_engine.Load(_service->_learnPath) && ready;
+            if (!_service->_userWordsPath.empty()) ready = _service->_lexicon.LoadUserWords(_service->_userWordsPath) && ready;
+            if (!_service->_userBigramsPath.empty()) ready = _service->_lexicon.LoadUserBigrams(_service->_userBigramsPath) && ready;
+        }
+        // The verified Backspace/Ctrl+Z observer never does filesystem I/O on
+        // the host edit/key path. Generation/rule changes are rechecked by the
+        // worker's eventual transaction; obsolete receipts cannot revive them.
+        if (!ready) {
+            _service->_LearningUndoCompleted(_context, ec, _token, "retry", false);
+            return E_FAIL;
+        }
+        bool valid = !_service->_lastLearningReceipts.empty();
+        for (const auto& event : _service->_lastLearningReceipts) {
+            switch (event.kind) {
+            case CTextService::LearningReceiptKind::Parse: valid = _service->_engine.CanUndoReceipt(event.receipt) && valid; break;
+            case CTextService::LearningReceiptKind::Word: valid = _service->_lexicon.CanUndoWordReceipt(event.receipt) && valid; break;
+            case CTextService::LearningReceiptKind::Bigram: valid = _service->_lexicon.CanUndoBigramReceipt(event.receipt) && valid; break;
+            }
+        }
+        if (!valid) {
+            _service->_LearningUndoCompleted(_context, ec, _token, "expired", true);
+            return E_ABORT;
+        }
+        bool all = true, any = false;
+        for (const auto& event : _service->_lastLearningReceipts) {
+            bool undone = false;
+            switch (event.kind) {
+            case CTextService::LearningReceiptKind::Parse: undone = _service->_engine.UndoReceipt(event.receipt); break;
+            case CTextService::LearningReceiptKind::Word: undone = _service->_lexicon.UndoWordReceipt(event.receipt); break;
+            case CTextService::LearningReceiptKind::Bigram: undone = _service->_lexicon.UndoBigramReceipt(event.receipt); break;
+            }
+            all = all && undone; any = any || undone;
+        }
+        if (any) _service->_candWin.ScheduleIdleFlush();
+        _service->_LearningUndoCompleted(_context, ec, _token, all ? "undone" : (any ? "partial" : "expired"), true);
+        return all ? S_OK : E_FAIL;
+    }
+    LONG _refs = 1;
+    CTextService* _service;
+    ITfContext* _context;
+    unsigned long _token;
+    ULONGLONG _epoch;
+    ULONGLONG _commitId;
+    ITfRange* _anchor;
+    bool _automatic;
+};
+
+void CTextService::_RequestLearningUndo(unsigned long token, bool verifiedDocumentRollback)
+{
+    if (!token || token != _lastUndoToken || !_CanUndoLearning()) return;
+    ITfContext* context = _lastCommitContext;
+    _pendingUndoToken = token;
+    auto* session = new(std::nothrow) CLearningUndoSession(this, context, token, verifiedDocumentRollback);
+    if (!session) { _pendingUndoToken = 0; return; }
+    HRESULT editHr = E_FAIL;
+    const HRESULT hr = context->RequestEditSession(_tid, session, TF_ES_READ | TF_ES_ASYNCDONTCARE, &editHr);
+    session->Release();
+    if (FAILED(hr) || (FAILED(editHr) && editHr != TF_S_ASYNC)) {
+        if (_pendingUndoToken == token) {
+            _pendingUndoToken = 0;
+            _undoResult = "retry";
+            if (!_compose.empty() && _IsFocusedContext(context)) _ShowCandidatesWindow(context);
+        }
+    }
+}
+
+void CTextService::_LearningUndoCompleted(ITfContext* context, TfEditCookie ec,
+                                         unsigned long token, const char* result, bool invalidate)
+{
+    if (_lastUndoToken != token) return;
+    _pendingUndoToken = 0;
+    _undoResult = result;
+    if (invalidate) {
+        _ClearCommitReceipt();
+        _lastCommittedPy.clear();
+        // Do not rejoin a deliberately retracted prefix into a later whole word.
+        if (_stepSegments) {
+            _stepLearningAllowed = false;
+            _stepCommittedText.clear(); _stepCommittedPy.clear();
+            _stepSegments = 0; _stepExplicitSelection = false;
+        }
+    }
+    if (!_compose.empty() && _shownContext && SameContext(context, _shownContext) && _IsFocusedContext(context))
+        _ShowCandidatesWindow(context, &ec);
+}
+
+// An edit request owns its immutable candidate snapshot and COM references until completion.
+// Queued != committed: no memory, UI clearing or receipt is emitted before SetText succeeds.
+class CCommitSession : public ITfEditSession {
+public:
+    CCommitSession(CTextService* service, ITfContext* context, const CTextService::CommitSnapshot& snapshot)
+        : _service(service), _context(context), _snapshot(snapshot) {
+        _service->AddRef();
+        _context->AddRef();
+        if (_snapshot.selectionAnchor) _snapshot.selectionAnchor->AddRef();
+        InterlockedIncrement(&g_cRefDll);
+    }
+    ~CCommitSession() {
+        if (_snapshot.selectionAnchor) _snapshot.selectionAnchor->Release();
+        _context->Release();
+        _service->Release();
+        InterlockedDecrement(&g_cRefDll);
+    }
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) {
+        if (!out) return E_INVALIDARG;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
+        *out = static_cast<ITfEditSession*>(this); AddRef(); return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&_refs); }
+    STDMETHODIMP_(ULONG) Release() { LONG refs = InterlockedDecrement(&_refs); if (!refs) delete this; return refs; }
+    STDMETHODIMP DoEditSession(TfEditCookie ec) {
+        __try { return Execute(ec); }
+        __except(EXCEPTION_EXECUTE_HANDLER) {
+            if (_service->_pendingCommitId == _snapshot.id) _service->_pendingCommitId = 0;
+            return E_FAIL;
+        }
+    }
+    HRESULT Execute(TfEditCookie ec) {
+        DiagnosticSpan measurement(imeprivacy::DiagnosticEvent::Commit);
+        if (_service->_pendingCommitId != _snapshot.id ||
+            _service->_stateEpoch != _snapshot.epoch ||
+            !_service->_IsFocusedContext(_context) || !IMECanEdit(_context, _service->_pTIM)) {
+            if (_service->_pendingCommitId == _snapshot.id) _service->_pendingCommitId = 0;
+            return E_ABORT;
+        }
+        if (_snapshot.fromMouse) {
+            TF_SELECTION selection = {};
+            ULONG fetched = 0;
+            const HRESULT selectionHr = _context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+            LONG startDelta = 1, endDelta = 1;
+            const bool sameAnchor = SUCCEEDED(selectionHr) && fetched == 1 && selection.range &&
+                _snapshot.selectionAnchor &&
+                SUCCEEDED(_snapshot.selectionAnchor->CompareStart(ec, selection.range, TF_ANCHOR_START, &startDelta)) &&
+                SUCCEEDED(_snapshot.selectionAnchor->CompareEnd(ec, selection.range, TF_ANCHOR_END, &endDelta)) &&
+                startDelta == 0 && endDelta == 0;
+            if (selection.range) selection.range->Release();
+            if (!sameAnchor) { _service->_pendingCommitId = 0; return E_ABORT; }
+        }
+        ITfRange* insertionRange = nullptr;
+        if (_service->_pComposition) _service->_pComposition->GetRange(&insertionRange);
+        const auto policy = imeprivacy::ReadLearningPolicy(_context, ec, insertionRange);
+        if (insertionRange) insertionRange->Release();
+        if (!_service->_pComposition && !_snapshot.restoreKnown) {
+            TF_SELECTION selection = {}; ULONG fetched = 0; BOOL empty = FALSE;
+            if (SUCCEEDED(_context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) &&
+                fetched == 1 && selection.range && SUCCEEDED(selection.range->IsEmpty(ec, &empty)) && empty) {
+                _snapshot.restoreKnown = true; _snapshot.restoreLength = 0;
+                _snapshot.restoreHash = RollbackHash(L"", 0);
+            }
+            if (selection.range) selection.range->Release();
+        }
+        CCompositionSession edit(_service, _context, CSA_COMMIT, _snapshot.text);
+        HRESULT hr = edit.DoEditSession(ec);
+        if (edit.TextWritten()) {
+            measurement.result = S_OK;
+            _service->_pendingCommitId = 0;
+            try {
+                _service->_AfterCandidateCommit(_context, ec, _snapshot,
+                    policy.mayLearn && _service->_learningStorageReady && _service->_learningBlocklistReady,
+                    edit.WrittenRange());
+            } catch (...) {
+                // Text is already present. Never leave the written candidate retryable
+                // after a failed memory allocation or optional learning operation.
+                _service->_ResetComposition();
+                _service->_lastCommittedPy.clear();
+                _service->_ClearCommitReceipt();
+                _service->_ClearAssoc();
+                _service->_HideCandidatesWindow();
+                if (!_snapshot.remaining.empty()) {
+                    _service->_compose = py::RemainingInput(_snapshot.remaining);
+                    _service->_stepLearningAllowed = false;
                 }
             }
+            return S_OK;
         }
-        if (explicitSel || _stepCommittedText.size() >= 2) {
-            _engine.Learn(_compose, py);
+        _service->_pendingCommitId = 0;
+        // Keep composition and candidates for a retry. The host never hides optimistically.
+        measurement.result = FAILED(hr) ? hr : E_FAIL;
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+private:
+    LONG _refs = 1;
+    CTextService* _service;
+    ITfContext* _context;
+    CTextService::CommitSnapshot _snapshot;
+};
+
+
+// A punctuation edit has the same success boundary as candidate confirmation.
+// No quote toggle survives between contexts and no read is performed outside ec.
+class CSmartPunctuationSession final : public ITfEditSession {
+public:
+    CSmartPunctuationSession(CTextService* service,ITfContext* context,WPARAM key,bool shift,
+                            const CTextService::CommitSnapshot& snapshot,bool composing)
+        :_service(service),_context(context),_key(key),_shift(shift),_snapshot(snapshot),
+         _composing(composing),_epoch(service->_stateEpoch) {
+        _service->AddRef();_context->AddRef();InterlockedIncrement(&g_cRefDll);
+    }
+    ~CSmartPunctuationSession(){_context->Release();_service->Release();InterlockedDecrement(&g_cRefDll);}
+    STDMETHODIMP QueryInterface(REFIID id,void** out){if(!out)return E_INVALIDARG;*out=nullptr;
+        if(id!=IID_IUnknown&&id!=IID_ITfEditSession)return E_NOINTERFACE;*out=static_cast<ITfEditSession*>(this);AddRef();return S_OK;}
+    STDMETHODIMP_(ULONG) AddRef(){return InterlockedIncrement(&_refs);}
+    STDMETHODIMP_(ULONG) Release(){LONG refs=InterlockedDecrement(&_refs);if(!refs)delete this;return refs;}
+    STDMETHODIMP DoEditSession(TfEditCookie ec){
+        __try{return ExecuteSafely(ec);}__except(EXCEPTION_EXECUTE_HANDLER){return FailedEdit();}
+    }
+    bool Changed()const{return _result.written||_result.caretMoved||_result.protectedSelection;}
+private:
+    HRESULT FailedEdit(){
+        if(_result.written){_service->_ReleaseCompositionReference();_service->_ResetComposition();
+            _service->_lastCommittedPy.clear();_service->_HideCandidatesWindow();return S_OK;}
+        return E_FAIL;
+    }
+    HRESULT ExecuteSafely(TfEditCookie ec){try{return Execute(ec);}catch(...){return FailedEdit();}}
+    HRESULT Execute(TfEditCookie ec){
+        DiagnosticSpan measurement(imeprivacy::DiagnosticEvent::Punctuation);
+        if(_service->_stateEpoch!=_epoch||!_service->_IsFocusedContext(_context)||!IMECanEdit(_context,_service->_pTIM))return E_ABORT;
+        if(_service->_compositionContext&&!SameContext(_service->_compositionContext,_context))return E_ABORT;
+        imepunct::Range target;
+        if(_composing&&_service->_pComposition){if(FAILED(_service->_pComposition->GetRange(target.Out())))return E_FAIL;}
+        else{TF_SELECTION selection{};ULONG fetched=0;
+            if(FAILED(_context->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selection,&fetched))||fetched!=1||!selection.range){if(selection.range)selection.range->Release();return E_FAIL;}
+            target.value=selection.range;
         }
-        // 动态二元搭配自学习（第三阶段）：
-        // 若刚刚上屏了前词且当前又上屏了后词，且非同一词（避免重复），记入用户个性化二元搭配表
-        // 【重要约束】：单字母声母盲打（_compose.size() == 1 && !explicitSel）不记录二元搭配，防止死循环污染
-        if (!_lastCommittedPy.empty() && !py.empty() && _lastCommittedPy != py &&
-            (_compose.size() >= 2 || explicitSel)) {
-            TipCrumb("learn-bigram '%s' -> '%s'", _lastCommittedPy.c_str(), py.c_str());
-            _lexicon.LearnBigram(_lastCommittedPy, py, out);
-            TipLog(true, "[user_bigram] learn '%s' -> '%s' (%s) count=%zu",
-                   _lastCommittedPy.c_str(), py.c_str(), Utf8Of(out).c_str(),
-                   _lexicon.UserBigramCount());
+        if(!target.value)return E_FAIL;
+        const auto policy=imeprivacy::ReadLearningPolicy(_context,ec,target.value);
+        if(!policy.mayLearn){
+            if(!_composing)return E_ABORT; // Native handling without reading sensitive text.
+            bool quote1=false,quote2=false;
+            const auto literal=py::GetSmartPunct(_key,_shift,false,&quote2,&quote1);
+            if(!literal.text)return E_ABORT;
+            imepunct::ApplyLiteral(_context,target.value,ec,_snapshot.text+literal.text,_result);
+        }else imepunct::Apply(_context,target.value,ec,_key,_shift,_service->_smartPunct,
+            _composing?_snapshot.text:std::wstring(),!_composing,&_result);
+        measurement.result = _result.hr;
+        if(!_result.written&&!_result.caretMoved)return _result.hr;
+        if(_composing&&_result.written){
+            ITfComposition* composition=_service->_pComposition;_service->_pComposition=nullptr;
+            if(_service->_compositionContext){_service->_compositionContext->Release();_service->_compositionContext=nullptr;}
+            if(composition){composition->EndComposition(ec);composition->Release();}
+            _service->_AfterCandidateCommit(_context,ec,_snapshot,
+                policy.mayLearn&&_service->_learningStorageReady&&_service->_learningBlocklistReady,target.value);
         }
+        _service->_lastCommittedPy.clear();
+        return S_OK;
+    }
+    LONG _refs=1;CTextService* _service;ITfContext* _context;WPARAM _key;bool _shift;
+    CTextService::CommitSnapshot _snapshot;bool _composing=false;ULONGLONG _epoch;
+    imepunct::Result _result;
+};
+
+bool CTextService::_HandleSmartPunctuation(ITfContext* context,WPARAM key,bool shift){
+    if(!context)return false;
+    const bool composing=!_compose.empty();CommitSnapshot snapshot;snapshot.automaticRollback=false;
+    if(composing){
+        int index=_page*py::kCandPerPage+_sel;
+        auto complete=[&](int i){return i>=0&&i<(int)_candsAll.size()&&!_candsAll[i].empty()&&
+            (i>=(int)_candRemain.size()||_candRemain[i].empty());};
+        if(!complete(index)){index=-1;for(size_t i=0;i<_candsAll.size();++i)if(complete((int)i)){index=(int)i;break;}}
+        // Uncertain prefix boundaries are retained rather than overwritten by punctuation.
+        if(index<0)return true;
+        snapshot.text=_candsAll[index];snapshot.pinyin=index<(int)_candPy.size()?_candPy[index]:_compose;
+        snapshot.input=_compose;snapshot.epoch=_stateEpoch;snapshot.id=++_nextCommitId;
+        if(!snapshot.id)snapshot.id=++_nextCommitId;
+    }
+    auto* edit=new(std::nothrow) CSmartPunctuationSession(this,context,key,shift,snapshot,composing);
+    if(!edit)return composing;HRESULT result=E_FAIL;
+    context->RequestEditSession(_tid,edit,TF_ES_SYNC|TF_ES_READWRITE,&result);
+    // With no composition and no mutation, preserve the native key on a refused
+    // lock/read/write. A written edit must never be replayed after caret failure.
+    const bool handled=composing||edit->Changed();edit->Release();return handled;
+}
+
+// Probe under a read cookie, then revalidate under the real write cookie. The
+// test callback never mutates text. A refused edit falls back to native Backspace.
+class CPairedBackspaceSession final : public ITfEditSession {
+public:
+    CPairedBackspaceSession(CTextService* service,ITfContext* context,bool write)
+        :_service(service),_context(context),_write(write),_epoch(service->_stateEpoch){
+        _service->AddRef();_context->AddRef();InterlockedIncrement(&g_cRefDll);
+    }
+    ~CPairedBackspaceSession(){_context->Release();_service->Release();InterlockedDecrement(&g_cRefDll);}
+    STDMETHODIMP QueryInterface(REFIID id,void** out){if(!out)return E_INVALIDARG;*out=nullptr;
+        if(id!=IID_IUnknown&&id!=IID_ITfEditSession)return E_NOINTERFACE;*out=static_cast<ITfEditSession*>(this);AddRef();return S_OK;}
+    STDMETHODIMP_(ULONG) AddRef(){return InterlockedIncrement(&_refs);}
+    STDMETHODIMP_(ULONG) Release(){LONG refs=InterlockedDecrement(&_refs);if(!refs)delete this;return refs;}
+    STDMETHODIMP DoEditSession(TfEditCookie ec){
+        __try{return ExecuteSafely(ec);}__except(EXCEPTION_EXECUTE_HANDLER){return _written?S_OK:E_FAIL;}
+    }
+    bool Handled()const{return _write?_written:_matched;}
+private:
+    HRESULT ExecuteSafely(TfEditCookie ec){try{return Execute(ec);}catch(...){return _written?S_OK:E_FAIL;}}
+    HRESULT Execute(TfEditCookie ec){
+        if(_service->_stateEpoch!=_epoch||!_service->_smartPunct||_service->_enMode||
+           !_service->_compose.empty()||_service->_pComposition||
+           !_service->_IsFocusedContext(_context)||!IMECanEdit(_context,_service->_pTIM))return E_ABORT;
+        TF_SELECTION selected{};ULONG fetched=0;
+        HRESULT hr=_context->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selected,&fetched);
+        imepunct::Range caret;caret.value=selected.range;
+        if(FAILED(hr)||fetched!=1||!caret.value||selected.style.fInterimChar)return E_FAIL;
+        if(!imeprivacy::ReadLearningPolicy(_context,ec,caret.value).mayLearn)return E_ABORT;
+        imepunct::Range pair;
+        hr=imepunct::EmptyPairRange(caret.value,ec,pair);
+        if(hr!=S_OK)return hr;
+        _matched=true;if(!_write)return S_OK;
+        hr=pair->SetText(ec,0,L"",0);
+        if(FAILED(hr))return hr;
+        _written=true; // Do not replay native deletion if the caret update fails.
+        bool moved=false;imepunct::MoveCaret(_context,pair.value,ec,0,moved);
+        _service->_lastCommittedPy.clear();return S_OK;
+    }
+    LONG _refs=1;CTextService* _service;ITfContext* _context;bool _write;
+    ULONGLONG _epoch;bool _matched=false,_written=false;
+};
+
+bool CTextService::_HandlePairedBackspace(ITfContext* context,bool write){
+    if(!context||!_smartPunct||!_compose.empty()||_pComposition)return false;
+    auto* edit=new(std::nothrow) CPairedBackspaceSession(this,context,write);
+    if(!edit)return false;
+    HRESULT result=E_FAIL;
+    context->RequestEditSession(_tid,edit,TF_ES_SYNC|(write?TF_ES_READWRITE:TF_ES_READ),&result);
+    const bool handled=edit->Handled();edit->Release();return handled;
+}
+
+void CTextService::_OnCandidatePicked(int pageIdx)
+{
+    if (!_shownContext || !_IsFocusedContext(_shownContext)) return;
+    ITfContext* context = _shownContext;
+    context->AddRef();
+    if (!_clip.empty()) {
+        const int per = py::kCandPerPage;
+        _CommitClipboard(context, (_clipSel / per) * per + pageIdx, true);
+    } else if (_compose.empty() && !_assoc.empty()) {
+        if (pageIdx >= 0 && pageIdx < (int)_assoc.size()) {
+            CommitSnapshot snapshot;
+            snapshot.text = _assoc[pageIdx];
+            snapshot.explicitSelection = true;
+            snapshot.association = true;
+            _RequestCandidateCommit(context, snapshot, true);
+        }
+    } else if (pageIdx >= 0 && pageIdx < (int)_PageItems().size()) {
+        _CommitGlobal(context, _page * py::kCandPerPage + pageIdx, true, true);
+    }
+    context->Release();
+}
+
+bool CTextService::_CommitText(ITfContext* pic, const std::wstring& text, int cursorOffset)
+{
+    if (!pic || text.empty()) return false;
+    return _EndComposition(pic, text, cursorOffset);
+}
+
+void CTextService::_CommitGlobal(ITfContext* pic, int globalIdx, bool explicitSel, bool fromMouse)
+{
+    if (!pic || globalIdx < 0 || globalIdx >= (int)_candsAll.size()) return;
+    CommitSnapshot snapshot;
+    snapshot.text = _candsAll[globalIdx];
+    snapshot.pinyin = globalIdx < (int)_candPy.size() ? _candPy[globalIdx] : _compose;
+    snapshot.remaining = globalIdx < (int)_candRemain.size() ? _candRemain[globalIdx] : std::string();
+    snapshot.input = _compose;
+    snapshot.explicitSelection = explicitSel;
+    _RequestCandidateCommit(pic, snapshot, fromMouse);
+}
+
+void CTextService::_RequestCandidateCommit(ITfContext* context, CommitSnapshot snapshot, bool fromMouse)
+{
+    if (!context || snapshot.text.empty() || _pendingCommitId || !_IsFocusedContext(context)) return;
+    if (fromMouse && !_shownAnchor) return;
+    snapshot.fromMouse = fromMouse;
+    if (_pComposition && _compositionContext && SameContext(_compositionContext, context)) {
+        std::string py = _candPy.empty() ? std::string() : _candPy.front();
+        if (!_candRemain.empty() && !_candRemain.front().empty()) py += " " + _candRemain.front();
+        const std::wstring before = FormatCompositionDisplay(_compose, py);
+        if (before.size() <= 128) {
+            snapshot.restoreKnown = true; snapshot.restoreLength = static_cast<ULONG>(before.size());
+            snapshot.restoreHash = RollbackHash(before.data(), before.size());
+        }
+    }
+    snapshot.selectionAnchor = fromMouse ? _shownAnchor : nullptr;
+    snapshot.epoch = _stateEpoch;
+    snapshot.id = ++_nextCommitId;
+    if (!snapshot.id) snapshot.id = ++_nextCommitId;
+    _pendingCommitId = snapshot.id;
+    CCommitSession* session = new(std::nothrow) CCommitSession(this, context, snapshot);
+    if (!session) { _pendingCommitId = 0; return; }
+    HRESULT editHr = E_FAIL;
+    const DWORD flags = TF_ES_READWRITE | (fromMouse ? TF_ES_ASYNCDONTCARE : TF_ES_SYNC);
+    HRESULT requestHr = context->RequestEditSession(_tid, session, flags, &editHr);
+    session->Release();
+    if (FAILED(requestHr) || (FAILED(editHr) && editHr != TF_S_ASYNC)) {
+        if (_pendingCommitId == snapshot.id) _pendingCommitId = 0;
+    }
+}
+
+void CTextService::_AfterCandidateCommit(ITfContext* context, TfEditCookie ec,
+                                        const CommitSnapshot& snapshot, bool mayLearn, ITfRange* committedRange)
+{
+    _ClearCommitReceipt();
+    _undoResult.clear();
+    // Event receipts contain only the exact increments charged by this commit.
+    // They are never inferred later from a word's aggregate frequency.
+    if (mayLearn && committedRange) {
+        committedRange->Clone(&_lastCommitRange);
+        if (_lastCommitRange) {
+            _lastCommitContext = context;
+            context->AddRef();
+            _lastCommitId = snapshot.id;
+            if (++_nextUndoToken == 0) ++_nextUndoToken;
+            _lastUndoToken = _nextUndoToken;
+        }
+    }
+    const auto remember = [this](LearningReceiptKind kind, const py::memory::Receipt& receipt) {
+        if (_lastUndoToken && receipt.Valid()) _lastLearningReceipts.push_back({kind, receipt});
+    };
+    if (snapshot.association) {
+        _ClearAssoc();
+        _clip.clear();
+        _clipSel = 0;
+        _clipEmpty = false;
+        // 组合中由剪贴板面板上屏：组合串已被提交文本替换，清理拼音状态
+        if (!_compose.empty()) _ResetComposition();
+        _lastCommittedPy.clear();
+        _HideCandidatesWindow();
+        ++_stateEpoch;
+        return;
+    }
+    const bool blocked = _learningBlockedText.count(Utf8Of(snapshot.text)) != 0;
+    if (!mayLearn || blocked) {
+        _stepLearningAllowed = false;
+        _stepExplicitSelection = false;
+        _stepSegments = 0;
+        _stepCommittedText.clear();
+        _stepCommittedPy.clear();
+        _lastCommittedPy.clear();
+    }
+    if (mayLearn && _stepLearningAllowed) {
+        ++_stepSegments;
+        _stepExplicitSelection = _stepExplicitSelection || snapshot.explicitSelection;
+        _stepCommittedText += snapshot.text;
+        if (!_stepCommittedPy.empty()) _stepCommittedPy += " ";
+        _stepCommittedPy += snapshot.pinyin;
+    }
+    const bool segmentLearnable = mayLearn && _stepLearningAllowed && !blocked &&
+                                  !snapshot.pinyin.empty() && py::IsHanLearningText(snapshot.text);
+    if (segmentLearnable) {
+        // Every confirmed fragment is useful even when the user cancels the
+        // uncommitted suffix. Do not charge the same fragment again at the end.
+        if (snapshot.text.size() >= 2 || snapshot.input.size() >= 2 || snapshot.explicitSelection)
+            remember(LearningReceiptKind::Word,
+                _lexicon.LearnWordWithReceipt(snapshot.pinyin, snapshot.text, snapshot.explicitSelection));
+        if (snapshot.text.size() == 1 && snapshot.explicitSelection && snapshot.input.size() == 1) {
+            const char initial = snapshot.input[0];
+            if (initial >= 'a' && initial <= 'z') remember(LearningReceiptKind::Word,
+                _lexicon.LearnInitialCharWithReceipt(initial, snapshot.text, true));
+        }
+        // A prefix does not expose a trustworthy consumed raw-input span. Its
+        // vocabulary is learned, but never map the entire raw string to a prefix.
+        if (snapshot.remaining.empty() && (snapshot.explicitSelection || snapshot.text.size() >= 2))
+            remember(LearningReceiptKind::Parse,
+                _engine.LearnWithReceipt(snapshot.input, snapshot.pinyin, snapshot.explicitSelection));
+        if (!_lastCommittedPy.empty() && _lastCommittedPy != snapshot.pinyin &&
+            (snapshot.text.size() >= 2 || snapshot.explicitSelection))
+            remember(LearningReceiptKind::Bigram,
+                _lexicon.LearnBigramWithReceipt(_lastCommittedPy, snapshot.pinyin, snapshot.text, snapshot.explicitSelection));
+        _lastCommittedPy = snapshot.pinyin;
+        _candWin.ScheduleIdleFlush();
     } else {
-        TipLog(true, "[learn] 黑名单拦截 text=%s", Utf8Of(out).c_str());
+        _lastCommittedPy.clear();
     }
-
-    if (!isBlocked && !_userBigramsPath.empty()) {
-        ULONGLONG now = GetTickCount64();
-        bool need = (_lexicon.PendingUserBigrams() >= 5) || (_lastUserBigramsSave == 0) || (now - _lastUserBigramsSave >= 10000);
-        if (need) {
-            ULONGLONG t0 = GetTickCount64();
-            bool ok = _lexicon.SaveUserBigrams(_userBigramsPath);
-            _lastUserBigramsSave = now;
-            TipLog(true, "[user_bigrams] save=%d entries=%zu pending=%d costMs=%.2f",
-                   ok ? 1 : 0, _lexicon.UserBigramCount(), _lexicon.PendingUserBigrams(),
-                   (double)(GetTickCount64() - t0));
+    _TrackAutomaticRollback(context, ec, snapshot, committedRange);
+    if (!snapshot.remaining.empty()) {
+        _compose = py::RemainingInput(snapshot.remaining);
+        _composeCursor = std::string::npos;
+        _UpdateCandidates();
+        std::string fullPy = _candPy.empty() ? std::string() : _candPy[0];
+        if (!_candRemain.empty() && !_candRemain[0].empty()) fullPy += " " + _candRemain[0];
+        CCompositionSession update(this, context, CSA_UPDATE, FormatCompositionDisplay(_compose, fullPy));
+        update.DoEditSession(ec);
+        _ShowCandidatesWindow(context, &ec);
+        return;
+    }
+    const bool learnable = mayLearn && _stepLearningAllowed && !blocked &&
+                           !_learningBlockedText.count(Utf8Of(_stepCommittedText)) &&
+                           py::IsHanLearningText(_stepCommittedText);
+    if (learnable) {
+        if (_stepSegments > 1 && _stepCommittedText.size() >= 2 && !_stepCommittedPy.empty()) {
+            remember(LearningReceiptKind::Word,
+                _lexicon.LearnWordWithReceipt(_stepCommittedPy, _stepCommittedText, _stepExplicitSelection));
         }
+        _candWin.ScheduleIdleFlush();
     }
-
-    if (!isBlocked && !_userWordsPath.empty()) {
-        ULONGLONG now = GetTickCount64();
-        bool need = (_lexicon.PendingUserWords() >= 5) || (_lastUserWordsSave == 0) || (now - _lastUserWordsSave >= 10000);
-        if (need) {
-            ULONGLONG t0 = GetTickCount64();
-            bool ok = _lexicon.SaveUserWords(_userWordsPath);
-            _lastUserWordsSave = now;
-            TipLog(true, "[user_words] save=%d entries=%zu pending=%d costMs=%.2f",
-                   ok ? 1 : 0, _lexicon.UserWordCount(), _lexicon.PendingUserWords(),
-                   (double)(GetTickCount64() - t0));
-        }
-    }
-    if (!isBlocked && !_learnPath.empty()) {
-        ULONGLONG now = GetTickCount64();
-        bool need = (_engine.PendingLearn() >= 10) || (_lastLearnSave == 0) || (now - _lastLearnSave >= 15000);
-        if (need) {
-            ULONGLONG t0 = GetTickCount64();
-            bool ok = _engine.Save(_learnPath);
-            _lastLearnSave = now;
-            TipLog(true, "[learn] save=%d entries=%d pending=%d costMs=%.2f",
-                   ok ? 1 : 0, (int)_engine.EntryCount(), _engine.PendingLearn(),
-                   (double)(GetTickCount64() - t0));
-        }
-    }
-    _CommitText(pic, out);
-    // CSC 日志已在本函数开头 CommitSeq 落盘（一次追加，含回执认领用的 seq）
-    _lastCommittedPy = _stepCommittedPy;
+    _lastCommittedPy = learnable ? _stepCommittedPy : std::string();
     _ResetComposition();
-
-    // 联想（③）：按二元表算"下一词候选"。默认关闭（tip_config.ini: assoc=1 才开）——
-    // 关闭时不查表、不弹窗、不留任何提示，与微软拼音"上屏后什么都不弹"一致。
     _ClearAssoc();
-    if (_assocEnabled && !py.empty() && _lexicon.Loaded()) {
-        std::vector<std::string> syls;
-        std::string one;
-        for (size_t i = 0; i <= py.size(); ++i) {
-            if (i == py.size() || py[i] == ' ') {
-                if (!one.empty()) { syls.push_back(one); one.clear(); }
-            } else {
-                one += py[i];
+    // The obsolete association/input-habits feature stays disabled. Personal memory is independent.
+    _HideCandidatesWindow();
+}
+
+// A worker receives only value snapshots. COM objects, the live engine and its
+// ranking maps stay on their owner thread. No message pump or candidate callback
+// waits for a running save; only object destruction joins the finite batch.
+struct CTextService::MemoryIoState {
+    struct Batch {
+        py::memory::Store parse{2}, words{2}, bigrams{3};
+        std::string parsePath, wordsPath, bigramsPath;
+        std::wstring directory;
+        std::unordered_set<std::string> blocked;
+        ULONGLONG epoch = 0;
+        bool reload = false, blocklistOk = false;
+        bool parseOk = false, wordsOk = false, bigramsOk = false;
+        bool parseTouched = false, wordsTouched = false, bigramsTouched = false;
+    };
+    std::future<std::unique_ptr<Batch>> job;
+    unsigned failures = 0;
+    ULONGLONG retryAt = 0;
+    static bool ReadBlocklist(const std::wstring& directory, std::unordered_set<std::string>& out) {
+        if (directory.empty()) return true;
+        const auto path = directory + L"tip_csc_block.tsv";
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes))
+            return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+        if (attributes.nFileSizeHigh || attributes.nFileSizeLow > 4 * 1024 * 1024) return false;
+        std::ifstream file(path, std::ios::binary);
+        if (!file) return false;
+        std::string row;
+        while (std::getline(file, row)) {
+            if (row.size() > 65536) continue;
+            const auto delimiter = row.find('\t');
+            if (delimiter != std::string::npos) row.resize(delimiter);
+            if (!row.empty() && row.back() == '\r') row.pop_back();
+            if (!row.empty()) out.insert(std::move(row));
+        }
+        return !file.bad();
+    }
+    static std::unique_ptr<Batch> Run(std::unique_ptr<Batch> batch) {
+        struct DllLease { ~DllLease() { InterlockedDecrement(&g_cRefDll); } } lease;
+        const bool diagnostics = imeprivacy::DiagnosticsEnabled();
+        LARGE_INTEGER start{}; if (diagnostics) QueryPerformanceCounter(&start);
+        try {
+            batch->blocklistOk = ReadBlocklist(batch->directory, batch->blocked);
+            const auto one = [&](py::memory::Store& store, const std::string& path, bool& touched) {
+                if (path.empty()) return true;
+                if (!batch->blocklistOk) return false;
+                if (batch->reload) { touched = true; if (!store.Load(path)) return false; }
+                if (store.Pending()) { touched = true; return store.Save(path); }
+                return true;
+            };
+            batch->parseOk = one(batch->parse, batch->parsePath, batch->parseTouched);
+            batch->wordsOk = one(batch->words, batch->wordsPath, batch->wordsTouched);
+            batch->bigramsOk = one(batch->bigrams, batch->bigramsPath, batch->bigramsTouched);
+        } catch (...) { /* Report failure; leave the live pending queue untouched. */ }
+        if (diagnostics) {
+            LARGE_INTEGER end{}, frequency{}; QueryPerformanceCounter(&end); QueryPerformanceFrequency(&frequency);
+            const auto duration = frequency.QuadPart ? static_cast<unsigned long long>((end.QuadPart-start.QuadPart)*1000000/frequency.QuadPart) : 0;
+            imeprivacy::WriteDiagnosticEvent(g_hInst, imeprivacy::DiagnosticEvent::Memory, duration,
+                batch->blocklistOk && batch->parseOk && batch->wordsOk && batch->bigramsOk ? S_OK : E_FAIL);
+        }
+        return batch;
+    }
+};
+
+void CTextService::_FlushLearning(bool startNewWork)
+{
+    try {
+        if (_memoryIo && _memoryIo->job.valid()) {
+            if (_memoryIo->job.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+                if (startNewWork) _candWin.ScheduleIdleFlush(50);
+                return;
+            }
+            auto result = _memoryIo->job.get();
+            bool accepted = false;
+            const bool ioSucceeded = result && result->blocklistOk && result->parseOk && result->wordsOk && result->bigramsOk;
+            if (result && result->epoch == _memoryReloadEpoch) {
+                _learningBlocklistReady = result->blocklistOk;
+                if (result->blocklistOk) _learningBlockedText.swap(result->blocked);
+                bool parse = result->parseOk && (!result->parseTouched || _engine.AdoptMemorySnapshot(result->parse));
+                bool words = result->wordsOk && (!result->wordsTouched || _lexicon.AdoptUserWordsMemorySnapshot(result->words));
+                bool bigrams = result->bigramsOk && (!result->bigramsTouched || _lexicon.AdoptUserBigramsMemorySnapshot(result->bigrams));
+                accepted = result->blocklistOk && parse && words && bigrams;
+                if (accepted && result->reload) {
+                    _memoryReloadPending = false;
+                    _learningStorageReady = true;
+                }
+            }
+            if (accepted || ioSucceeded) { _memoryIo->failures = 0; _memoryIo->retryAt = 0; }
+            else {
+                _memoryIo->failures = (std::min)(_memoryIo->failures + 1, 5u);
+                _memoryIo->retryAt = GetTickCount64() + (std::min)(30000u, 1000u << _memoryIo->failures);
             }
         }
-        if (!syls.empty()) _assoc = _lexicon.NextWords(syls, 3);
+        if (!startNewWork) return;
+        const bool pending = (!_learnPath.empty() && _engine.PendingLearn()) ||
+            (!_userWordsPath.empty() && _lexicon.PendingUserWords()) ||
+            (!_userBigramsPath.empty() && _lexicon.PendingUserBigrams());
+        if (!pending && !_memoryReloadPending) return;
+        if (!_memoryIo) _memoryIo = new MemoryIoState;
+        const auto now = GetTickCount64();
+        if (_memoryIo->retryAt > now) {
+            _candWin.ScheduleIdleFlush(static_cast<unsigned>((std::min)(30000ULL, _memoryIo->retryAt - now)));
+            return;
+        }
+        auto batch = std::make_unique<MemoryIoState::Batch>();
+        batch->parse = _engine.MemorySnapshot();
+        batch->words = _lexicon.UserWordsMemorySnapshot();
+        batch->bigrams = _lexicon.UserBigramsMemorySnapshot();
+        batch->parsePath = _learnPath; batch->wordsPath = _userWordsPath; batch->bigramsPath = _userBigramsPath;
+        batch->directory = _dataDir; batch->epoch = _memoryReloadEpoch; batch->reload = _memoryReloadPending;
+        InterlockedIncrement(&g_cRefDll);
+        try { _memoryIo->job = std::async(std::launch::async, &MemoryIoState::Run, std::move(batch)); }
+        catch (...) { InterlockedDecrement(&g_cRefDll); throw; }
+        _candWin.ScheduleIdleFlush(50);
+    } catch (...) {
+        TipLog(true, "[memory] background flush failed");
+        if (startNewWork) _candWin.ScheduleIdleFlush(3000);
     }
-    if (!_assoc.empty()) _ShowAssocWindow(pic);
-    else _HideCandidatesWindow();
+}
+
+void CTextService::_JoinLearningIo()
+{
+    // At most the in-flight batch plus one final batch for records queued while
+    // it ran. Failed disk I/O stays pending; do not loop forever during unload.
+    try {
+        for (unsigned pass = 0; pass != 2; ++pass) {
+            _FlushLearning();
+            if (!_memoryIo || !_memoryIo->job.valid()) break;
+            _memoryIo->job.wait();
+        }
+        _FlushLearning(false);
+    } catch (...) { /* An optional memory failure must never escape destruction. */ }
+    delete _memoryIo; _memoryIo = nullptr;
+}
+
+void CTextService::_QueueMemoryReload()
+{
+    ++_memoryReloadEpoch; // Never adopt a batch captured before clear/import/focus.
+    _memoryReloadPending = true;
+    _ClearCommitReceipt();
+    _lastCommittedPy.clear();
+    _stepCommittedText.clear();
+    _stepCommittedPy.clear();
+    _stepExplicitSelection = false;
+    _stepSegments = 0;
+    // Do not join text from opposite sides of a clear/import/focus boundary.
+    _stepLearningAllowed = _compose.empty();
+}
+
+bool CTextService::_RefreshLearningBlocklist()
+{
+    if (_dataDir.empty()) return true;
+    const std::wstring path = _dataDir + L"tip_csc_block.tsv";
+    WIN32_FILE_ATTRIBUTE_DATA attributes = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes)) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND) {
+            _learningBlockedText.clear();
+            _learningBlocklistReady = true;
+            return true;
+        }
+        _learningBlocklistReady = false;
+        return false;
+    }
+    if (attributes.nFileSizeHigh || attributes.nFileSizeLow > 4 * 1024 * 1024) {
+        _learningBlocklistReady = false;
+        return false;
+    }
+    std::ifstream file(path, std::ios::binary);
+    if (!file) { _learningBlocklistReady = false; return false; }
+    std::unordered_set<std::string> next;
+    std::string row;
+    while (std::getline(file, row)) {
+        if (row.size() > 65536) continue;
+        const size_t delimiter = row.find('\t');
+        if (delimiter != std::string::npos) row.resize(delimiter);
+        if (!row.empty() && row.back() == '\r') row.pop_back();
+        if (!row.empty()) next.insert(std::move(row));
+    }
+    if (file.bad()) { _learningBlocklistReady = false; return false; }
+    _learningBlockedText.swap(next);
+    _learningBlocklistReady = true;
+    return true;
 }
 
 void CTextService::_CheckConfigReload()
@@ -1275,7 +2610,7 @@ void CTextService::_CheckConfigReload()
         if (CompareFileTime(&fad.ftLastWriteTime, &_lastCfgTime) != 0) {
             _lastCfgTime = fad.ftLastWriteTime;
             TipCfg cfg = IniLoad(_dllDir);
-            _assocEnabled = cfg.assoc;
+            _assocEnabled = false;
             _keyLog = cfg.keylog;
             py::SetCandPerPage(cfg.candPerPage);
             py::SetThemeMode((py::ThemeMode)cfg.theme);
@@ -1285,20 +2620,18 @@ void CTextService::_CheckConfigReload()
             py::SetFontSize(cfg.fontSize);
             py::SetCandLayoutDir((py::CandLayoutDir)cfg.layoutDir);
             _smartPunct = cfg.smartPunct;
-            _engine.SetFuzzyConfig(cfg.fuzzy);
-            _lexicon.SetFuzzyConfig(cfg.fuzzy);
             _candWin.ApplyCornerPreference();
         }
     }
 }
 
 // ---------------- 按键 ----------------
-STDMETHODIMP CTextService::OnTestKeyDown(ITfContext* /*pic*/, WPARAM wParam,
-                                         LPARAM /*lParam*/, BOOL* pfEaten)
+STDMETHODIMP CTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam,
+                                         LPARAM lParam, BOOL* pfEaten)
 {
     if (pfEaten == nullptr) return E_INVALIDARG;
     __try {
-        return _OnTestKeyDownBody(wParam, pfEaten);
+        return _OnTestKeyDownBody(pic, wParam, lParam, pfEaten);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *pfEaten = FALSE;
         TipLog(true, "[guard] OnTestKeyDown 捕获异常，放行按键 wParam=0x%X", (unsigned)wParam);
@@ -1306,8 +2639,13 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext* /*pic*/, WPARAM wParam,
     }
 }
 
-HRESULT CTextService::_OnTestKeyDownBody(WPARAM wParam, BOOL* pfEaten)
+HRESULT CTextService::_OnTestKeyDownBody(ITfContext* pic, WPARAM wParam, LPARAM lParam, BOOL* pfEaten)
 {
+    _shortcutKeys.Note(wParam,true);
+    _ObserveRollbackKey(pic,wParam,lParam);
+    if(_ClipboardWantsKey(wParam)){_ShiftNote(wParam);*pfEaten=TRUE;return S_OK;} // 剪贴板面板/热键
+    if(_shortcutKeys.Bypass(wParam,lParam,_HasCtrlOrAltDown())){_ShiftNote(wParam);*pfEaten=FALSE;return S_OK;}
+    if(!_PrepareInputContext(pic)){*pfEaten=FALSE;return S_OK;}
     _CheckConfigReload();
     _KeyLog("testdown", wParam);
 
@@ -1354,14 +2692,14 @@ HRESULT CTextService::_OnTestKeyDownBody(WPARAM wParam, BOOL* pfEaten)
             else if (wParam == VK_OEM_PLUS || wParam == VK_ADD || wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT ||
                      wParam == VK_MULTIPLY || wParam == VK_DIVIDE || wParam == VK_OEM_2) eat = true;
             else if (shift == TRUE && (wParam == '8' || wParam == VK_OEM_PLUS || wParam == '9' || wParam == '0' || wParam == '6' || wParam == '5')) eat = true;
-            else if (wParam == VK_BACK || wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_RETURN) eat = true;
+            else if (wParam == VK_BACK || wParam == VK_DELETE || wParam == VK_HOME || wParam == VK_END || wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_RETURN) eat = true;
             else if (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP || wParam == VK_DOWN) eat = true;
             else if (wParam == VK_PRIOR || wParam == VK_NEXT) eat = true;
         } else {
             // 常规输入中途：
             if (_IsAlphaVk(wParam)) eat = true;
-            else if (wParam == VK_BACK || wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_RETURN) eat = true;
-            else if (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP || wParam == VK_DOWN) eat = true; // 方向键导航高亮与翻页
+            else if (wParam == VK_BACK || wParam == VK_DELETE || wParam == VK_HOME || wParam == VK_END || wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_RETURN) eat = true;
+            else if (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP || wParam == VK_DOWN) eat = true;
             else if (shift == FALSE && (wParam == VK_OEM_COMMA || wParam == VK_OEM_PERIOD)) eat = true; // 逗号/句号翻页
             else if (shift == FALSE && wParam == VK_OEM_7) eat = true; // 分词隔音符 '
             else if (shift == FALSE && wParam == VK_OEM_1 && py::CandPageItemCount((int)_candsAll.size(), _page) >= 2) eat = true; // 分号次选键
@@ -1378,6 +2716,7 @@ HRESULT CTextService::_OnTestKeyDownBody(WPARAM wParam, BOOL* pfEaten)
     else {
         // 无组合串状态：
         if (!_assoc.empty() && (wParam == VK_TAB || wParam == VK_ESCAPE)) eat = true;  // 联想
+        else if (wParam == VK_BACK && !shift && _smartPunct) eat = _HandlePairedBackspace(pic,false);
         else if (_IsAlphaVk(wParam)) eat = true;
         else if (py::IsCnPunctVk(wParam, shift == TRUE)) eat = true;    // 空串：直接上屏标点
     }
@@ -1400,8 +2739,16 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam,
 }
 
 HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
-                                     LPARAM /*lParam*/, BOOL* pfEaten)
+                                     LPARAM lParam, BOOL* pfEaten)
 {
+    _shortcutKeys.Note(wParam,true);
+    _ObserveRollbackKey(pic,wParam,lParam);
+    if(!_clip.empty()||_ClipboardWantsKey(wParam)){
+        // 剪贴板面板：命中则吞键；未命中时面板已关闭，按键继续走正常流程
+        if(_PrepareInputContext(pic)&&_HandleClipboardKey(pic,wParam)){_ShiftNote(wParam);*pfEaten=TRUE;return S_OK;}
+    }
+    if(_shortcutKeys.Bypass(wParam,lParam,_HasCtrlOrAltDown())){_ShiftNote(wParam);*pfEaten=FALSE;return S_OK;}
+    if(!_PrepareInputContext(pic)){*pfEaten=FALSE;return S_OK;}
     TipCrumb("key vk=0x%04X compose='%s' en=%d", (unsigned)wParam,
              _compose.size() > 60 ? _compose.substr(0, 60).c_str() : _compose.c_str(),
              _enMode ? 1 : 0);
@@ -1409,6 +2756,8 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
     _KeyLog("keydown", wParam);
     _ShiftNote(wParam);        // 新版记事本只走 OnKeyDown：记账必须在这里也做一份
     if (pic == nullptr || _HasCtrlOrAltDown()) return S_OK;
+    // A new key supersedes any queued mouse edit; its immutable snapshot may no longer write.
+    if (_pendingCommitId) { ++_stateEpoch; _pendingCommitId = 0; }
 
     // CapsLock 键处理（全面对齐微软拼音）：
     if (wParam == VK_CAPITAL) {
@@ -1418,10 +2767,11 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
             for (char c : _compose) {
                 upper += (wchar_t)toupper((unsigned char)c);
             }
-            _CommitText(pic, upper);
-            _ResetComposition();
-            _lastCommittedPy.clear();
-            _HideCandidatesWindow();
+            if (_CommitText(pic, upper)) {
+                _ResetComposition();
+                _lastCommittedPy.clear();
+                _HideCandidatesWindow();
+            }
         }
         // 放行 CapsLock 键本身，让操作系统正常切换 CapsLock 锁状态与键盘指示灯
         *pfEaten = FALSE;
@@ -1439,11 +2789,11 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
     // 联想（③）：Tab 上屏首个 / Esc 关闭 / 其它键收起后照常处理（数字键不接管，避免误吞）
     if (!_assoc.empty() && _compose.empty()) {
         if (wParam == VK_TAB) {
-            std::wstring w = _assoc[0];
-            _ClearAssoc();
-            _HideCandidatesWindow();
-            TipLog(false, "[assoc] Tab \u4e0a\u5c4f %s", Utf8Of(w).c_str());
-            _CommitText(pic, w);
+            CommitSnapshot snapshot;
+            snapshot.text = _assoc[0];
+            snapshot.explicitSelection = true;
+            snapshot.association = true;
+            _RequestCandidateCommit(pic, snapshot, false);
             *pfEaten = TRUE;
             return S_OK;
         }
@@ -1459,33 +2809,34 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
     if (_IsShiftVk(wParam)) return S_OK;    // 不吞：Shift+字母/Shift+点击语义保持系统行为
     if (_enMode) return S_OK;               // 英文模式：全键放行（不出候选）
 
+    if(wParam==VK_BACK&&!shift&&_compose.empty()&&_smartPunct){
+        *pfEaten=_HandlePairedBackspace(pic,true)?TRUE:FALSE;
+        return S_OK;
+    }
+
     if (_lexFailed) {                       // 直通模式：只放行按键、不出候选（候选窗给出提示）
         if (_IsAlphaVk(wParam)) _ShowLexFailedNotice(pic);
         return S_OK;
     }
 
+    _SyncCompositionCaret(pic);
+
     if (_IsAlphaVk(wParam)) {
-        _compose += _Lower(wParam);
+        const size_t cursor = _ComposeCaret();
+        // 中英混输：组合进行中按 Shift（或开着大写锁定）键入的字母保留大写，
+        // 例如 dakai + VSCode -> 候选「打开VSCode」。首字母仍按拼音小写进入组合，
+        // 保持原有 Shift 短按切换与空组合行为不变。
+        const bool upper = !_compose.empty() && ((shift == TRUE) != (_IsCapsLockOn() == TRUE));
+        const char letter = upper ? (char)('A' + (wParam - 'A')) : _Lower(wParam);
+        _compose.insert(cursor, 1, letter);
+        _composeCursor = cursor + 1;
         LARGE_INTEGER t0, t1;
         QueryPerformanceCounter(&t0);
         _UpdateCandidates();
         QueryPerformanceCounter(&t1);
         _UpdateComposition(pic);                         // 光标处内联显示当前带隔音符拼音！
-        if (TipDebugOn()) {
-            std::wstring top;
-            for (size_t i = 0; i < _candsAll.size() && i < 5; ++i) {
-                if (i) top += L" ";
-                top += _candsAll[i];
-            }
-            std::string pys;
-            for (size_t i = 0; i < _candPy.size() && i < 5; ++i) {
-                if (i) pys += " | ";
-                pys += _candPy[i];
-            }
-            TipLog(false, "[key] '%c' compose=%s cands=%d pys=[%s] top5=[%s] ms=%.2f",
-                   _Lower(wParam), _compose.c_str(), (int)_candsAll.size(), pys.c_str(),
-                   Utf8Of(top).c_str(), QpcMs(t0, t1));
-        }
+        if (TipDebugOn()) imeprivacy::WriteDiagnosticEvent(g_hInst,
+            imeprivacy::DiagnosticEvent::Candidate, static_cast<std::uint64_t>(QpcMs(t0,t1)*1000.0));
         _ShowCandidatesWindow(pic);
         *pfEaten = TRUE;
         return S_OK;
@@ -1519,7 +2870,9 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
         }
 
         if (appendChar != 0) {
-            _compose += appendChar;
+            const size_t cursor = _ComposeCaret();
+            _compose.insert(cursor, 1, appendChar);
+            _composeCursor = cursor + 1;
             _UpdateCandidates();
             _UpdateComposition(pic);
             _ShowCandidatesWindow(pic);
@@ -1532,7 +2885,9 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
     if (!_compose.empty() && shift == FALSE) {
         // 单引号隔音符（未按 Shift）：例如 xi'an
         if (wParam == VK_OEM_7) {
-            _compose += '\'';
+            const size_t cursor = _ComposeCaret();
+            _compose.insert(cursor, 1, '\'');
+            _composeCursor = cursor + 1;
             _UpdateCandidates();
             _UpdateComposition(pic);
             _ShowCandidatesWindow(pic);
@@ -1588,23 +2943,34 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
         }
     }
 
-    // 中文标点与智能成对匹配（对齐微软拼音标准与现代输入法智能匹配）
-    py::SmartPunctResult punctRes = py::GetSmartPunct(wParam, shift == TRUE, _smartPunct, &_quote2Open, &_quote1Open);
-    if (punctRes.text != nullptr) {
-        if (!_compose.empty()) _CommitGlobal(pic, _page * py::kCandPerPage + _sel, false);
-        _CommitText(pic, punctRes.text, punctRes.cursorOffset);
-        _lastCommittedPy.clear();
-        *pfEaten = TRUE;
+    // Resolve punctuation and an optional complete candidate in one edit lock.
+    if (py::IsCnPunctVk(wParam, shift == TRUE)) {
+        *pfEaten = _HandleSmartPunctuation(pic, wParam, shift == TRUE) ? TRUE : FALSE;
         return S_OK;
     }
     if (_compose.empty()) return S_OK;
 
-    // 方向键导航候选词高亮与翻页（支持横排与竖排自适应习惯）
-    bool isVertical = (py::GetCandLayoutDir() == py::CandLayoutDir::Vertical);
-    bool nextItemKey = isVertical ? (wParam == VK_DOWN) : (wParam == VK_RIGHT);
-    bool prevItemKey = isVertical ? (wParam == VK_UP) : (wParam == VK_LEFT);
-    bool nextPageKey = isVertical ? (wParam == VK_RIGHT) : (wParam == VK_DOWN);
-    bool prevPageKey = isVertical ? (wParam == VK_LEFT) : (wParam == VK_UP);
+    // User-selected contract: bare arrows select candidates. Shift+Left/Right
+    // retains precise preedit editing, while Home/End still move its cursor.
+    if (((wParam == VK_LEFT || wParam == VK_RIGHT) && shift) ||
+        wParam == VK_HOME || wParam == VK_END) {
+        const size_t cursor = _ComposeCaret();
+        size_t next = cursor;
+        if (wParam == VK_LEFT && next) --next;
+        if (wParam == VK_RIGHT && next < _compose.size()) ++next;
+        if (wParam == VK_HOME) next = 0;
+        if (wParam == VK_END) next = _compose.size();
+        if (next != cursor) {
+            _composeCursor = next;
+            ++_stateEpoch;
+            _UpdateComposition(pic, true);
+            _ShowCandidatesWindow(pic);
+        }
+        *pfEaten = TRUE;
+        return S_OK;
+    }
+    const bool nextItemKey = wParam == VK_RIGHT || wParam == VK_DOWN;
+    const bool prevItemKey = wParam == VK_LEFT || wParam == VK_UP;
 
     if (nextItemKey) {
         int curPageCount = (int)_PageItems().size();
@@ -1616,9 +2982,9 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
                 _sel = 0;
             }
             _ShowCandidatesWindow(pic);
-            *pfEaten = TRUE;
-            return S_OK;
         }
+        *pfEaten = TRUE;
+        return S_OK;
     }
     if (prevItemKey) {
         if (_sel > 0) {
@@ -1632,27 +2998,15 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
         *pfEaten = TRUE;
         return S_OK;
     }
-    if (nextPageKey) {
-        if (_PageCount() > 1) {
-            _FlipPage(1);
-            _sel = 0;
-            _ShowCandidatesWindow(pic);
-            *pfEaten = TRUE;
-            return S_OK;
+    if (wParam == VK_BACK || wParam == VK_DELETE) {
+        const size_t cursor = _ComposeCaret();
+        const bool back = wParam == VK_BACK;
+        if ((back && !cursor) || (!back && cursor == _compose.size())) {
+            *pfEaten = TRUE; return S_OK;
         }
-    }
-    if (prevPageKey) {
-        if (_PageCount() > 1) {
-            _FlipPage(-1);
-            _sel = 0;
-            _ShowCandidatesWindow(pic);
-            *pfEaten = TRUE;
-            return S_OK;
-        }
-    }
-
-    if (wParam == VK_BACK) {
-        _compose.erase(_compose.size() - 1);
+        const size_t removed = back ? cursor - 1 : cursor;
+        _compose.erase(removed, 1);
+        _composeCursor = removed;
         if (_compose.empty()) {
             _CancelComposition(pic);                     // 删空则取消光标处内联组合
             _ResetComposition();
@@ -1663,15 +3017,7 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
             _UpdateComposition(pic);                     // 光标处实时减少拼音并更新隔音符
             _ShowCandidatesWindow(pic);
         }
-        {
-            std::wstring top;
-            for (size_t i = 0; i < _candsAll.size() && i < 5; ++i) {
-                if (i) top += L" ";
-                top += _candsAll[i];
-            }
-            TipLog(false, "[key] <BS> compose=%s cands=%d top5=[%s]",
-                   _compose.c_str(), (int)_candsAll.size(), Utf8Of(top).c_str());
-        }
+        imeprivacy::WriteDiagnosticEvent(g_hInst, imeprivacy::DiagnosticEvent::KeyDispatch);
         *pfEaten = TRUE;
         return S_OK;
     }
@@ -1684,7 +3030,10 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
         return S_OK;
     }
     if (wParam == VK_SPACE) {
-        _CommitGlobal(pic, _page * py::kCandPerPage + _sel, false);   // 空格确认首选
+        // Choosing another candidate with arrows/pages is an active correction,
+        // even when Space confirms it. Only the untouched global first is weak.
+        const int focused = _page * py::kCandPerPage + _sel;
+        _CommitGlobal(pic, focused, focused != 0);
         *pfEaten = TRUE;
         return S_OK;
     }
@@ -1692,10 +3041,11 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
         // 回车：直接上屏原始字母并结束内联组合
         std::wstring w;
         for (size_t i = 0; i < _compose.size(); ++i) w += (wchar_t)_compose[i];
-        _EndComposition(pic, w);
-        _ResetComposition();
-        _lastCommittedPy.clear();
-        _HideCandidatesWindow();
+        if (_EndComposition(pic, w)) {
+            _ResetComposition();
+            _lastCommittedPy.clear();
+            _HideCandidatesWindow();
+        }
         *pfEaten = TRUE;
         return S_OK;
     }
@@ -1732,8 +3082,9 @@ HRESULT CTextService::_OnKeyDownImpl(ITfContext* pic, WPARAM wParam,
 // 只提示、不阻断：打字/候选逻辑一律照常，提示只在候选窗页脚出现一次（每进程）。
 bool CTextService::_DllFileNewerThanImage()
 {
-    if (_dllDir.empty()) return false;
-    std::wstring p = _dllDir + L"tip_x64.dll";
+    wchar_t modPath[MAX_PATH] = { 0 };
+    if (!GetModuleFileNameW(g_hInst, modPath, MAX_PATH)) return false;
+    std::wstring p(modPath);
     HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -1754,13 +3105,9 @@ bool CTextService::_DllFileNewerThanImage()
 // 用途：宿主分类/事件投递排查——"这个宿主到底把哪些键送进 TSF、修饰键状态是啥"一行看清。
 void CTextService::_KeyLog(const char* phase, WPARAM vk)
 {
-    if (!_keyLog) return;
-    TipLog(false, "[klog] %s vk=0x%02X ctrl=%d shift=%d alt=%d hold=%d dirty=%d compose=%d",
-           phase, (unsigned)vk,
-           (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0,
-           (GetKeyState(VK_SHIFT) & 0x8000) ? 1 : 0,
-           (GetKeyState(VK_MENU) & 0x8000) ? 1 : 0,
-           _shiftHold ? 1 : 0, (_shiftDirty || _shiftComboPending) ? 1 : 0, (int)_compose.size());
+    // Compatibility entry point: no per-key logging, even if an old ini enables it.
+    (void)phase;
+    (void)vk;
 }
 
 // 宿主画像：这个宿主走不走 ITfKeyEventSink 的 OnTest* 回调（每进程只记一次）。
@@ -1840,28 +3187,66 @@ void CTextService::_TryShiftToggle(ITfContext* pic, const char* phase, WPARAM vk
     }
     _lastShiftToggle = now;
 
-    if (!_compose.empty()) {
-        // 实测微软拼音：组合串中 Shift 短按＝「组合串按原始字母上屏 + 切到英文」
-        std::wstring raw;
-        for (size_t i = 0; i < _compose.size(); ++i) raw += (wchar_t)_compose[i];
-        _ClearAssoc();
-        if (pic != nullptr) _EndComposition(pic, raw);
-        _ResetComposition();
-        _lastCommittedPy.clear();
-        _HideCandidatesWindow();
-        _enMode = true;
-        TipLog(true, "[mode] EN (shift tap %s with composition -> raw 上屏 %s)",
-               phase, Utf8Of(raw).c_str());
-        return;
+    // Shift and the native taskbar button share the same transaction. A failed
+    // composition commit must not change the mode or discard the pending input.
+    if (_SetInputMode(!_compose.empty() ? true : !_enMode, pic))
+        TipLog(true, "[mode] %s (shift tap %s)", _enMode ? "EN" : "CN", phase);
+}
+
+void CTextService::_InitInputModeIndicator()
+{
+    _RemoveInputModeIndicator();
+    auto* item = new (std::nothrow) InputModeIndicator(this,
+        [](void* owner, bool english, ITfContext* context) -> bool {
+            auto* service = static_cast<CTextService*>(owner);
+            service->AddRef(); // A shell notification may deactivate the TIP reentrantly.
+            bool changed = false;
+            try { changed = service->_SetInputMode(english, context); } catch (...) {}
+            service->Release();
+            return changed;
+        }, _enMode);
+    if (!item) return;
+    _inputModeIndicator = item;
+    const HRESULT hr = item->Attach(_pTIM, _tid);
+    if (FAILED(hr)) {
+        _RemoveInputModeIndicator();
+        TipLog(true, "[mode] input indicator unavailable hr=0x%08X", (unsigned)hr);
     }
-    _enMode = !_enMode;
-    if (_enMode) _lastCommittedPy.clear();
-    TipLog(true, "[mode] %s (shift tap %s)", _enMode ? "EN" : "CN", phase);
+}
+
+void CTextService::_RemoveInputModeIndicator()
+{
+    auto* item = _inputModeIndicator;
+    _inputModeIndicator = nullptr;
+    if (item) { item->Disconnect(); item->Release(); }
+}
+
+bool CTextService::_SetInputMode(bool english, ITfContext* context)
+{
+    if (_enMode == english) return true;
+    if (!_compose.empty()) {
+        if (!context || !_IsFocusedContext(context) || !IMECanEdit(context, _pTIM)) return false;
+        ITfContext* owner = _compositionContext ? _compositionContext : _shownContext;
+        if (owner && !SameContext(owner, context)) return false;
+        const std::wstring raw(_compose.begin(), _compose.end());
+        if (!_EndComposition(context, raw)) return false;
+        _ResetComposition();
+    } else {
+        ++_stateEpoch;
+        _pendingCommitId = 0; // A queued mouse commit cannot cross a mode switch.
+    }
+    _enMode = english;
+    _ClearAssoc();
+    _lastCommittedPy.clear();
     _HideCandidatesWindow();
+    if (_inputModeIndicator) _inputModeIndicator->SetEnglish(_enMode);
+    imeprivacy::WriteDiagnosticEvent(g_hInst, imeprivacy::DiagnosticEvent::Mode);
+    return true;
 }
 
 STDMETHODIMP CTextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten)
 {
+    _shortcutKeys.Note(wParam,false);
     if (pfEaten == nullptr) return E_INVALIDARG;
     *pfEaten = FALSE;
     __try {
@@ -1878,6 +3263,7 @@ STDMETHODIMP CTextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, B
 
 STDMETHODIMP CTextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten)
 {
+    _shortcutKeys.Note(wParam,false);
     if (pfEaten == nullptr) return E_INVALIDARG;
     *pfEaten = FALSE;
     __try {
@@ -2012,31 +3398,54 @@ STDMETHODIMP CTextExtSession::DoEditSession(TfEditCookie ec)
 
 HRESULT CTextExtSession::_DoEditSessionBody(TfEditCookie ec)
 {
+    // Freeze the actual caret/selection under this read lock. Delayed mouse
+    // commits compare it again so a same-document selection change cannot
+    // redirect an old candidate into a new insertion position.
+    if (_pService && SameContext(_pService->_shownContext, _pContext)) {
+        TF_SELECTION selection = {};
+        ULONG fetched = 0;
+        if (SUCCEEDED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) &&
+            fetched == 1 && selection.range) {
+            if (_pService->_shownAnchor) _pService->_shownAnchor->Release();
+            _pService->_shownAnchor = nullptr;
+            selection.range->Clone(&_pService->_shownAnchor);
+        }
+        if (selection.range) selection.range->Release();
+    }
     ITfContextView* pView = nullptr;
     if (SUCCEEDED(_pContext->GetActiveView(&pView)) && pView != nullptr) {
-        ITfRange* pRange = nullptr;
+        auto tryRange = [&](ITfRange* pRange) -> bool {
+            if (pRange == nullptr) return false;
+            RECT rc = { 0, 0, 0, 0 };
+            BOOL clipped = FALSE;
+            if (SUCCEEDED(pView->GetTextExt(ec, pRange, &rc, &clipped)) &&
+                IsPlausibleScreenCaretRect(rc)) {
+                *_pOut = NormalizeCaretRect(rc);
+                *_pOk = TRUE;
+                return true;
+            }
+            return false;
+        };
+
+        bool found = false;
         // 优先从活动的 TSF 组合串取屏幕范围（100% 精准对齐微软拼音）
         if (_pService != nullptr && _pService->_pComposition != nullptr) {
-            _pService->_pComposition->GetRange(&pRange);
+            ITfRange* pCompRange = nullptr;
+            if (SUCCEEDED(_pService->_pComposition->GetRange(&pCompRange)) && pCompRange != nullptr) {
+                found = tryRange(pCompRange);
+                pCompRange->Release();
+            }
         }
-        // 次选从选区取范围
-        if (pRange == nullptr) {
+        // 次选从当前选区取范围（组合串刚 SetText 尚未排版返回 TS_E_NOLAYOUT 或 {0,0,0,0} 时仍能稳住位置）
+        if (!found) {
             TF_SELECTION sel;
             ZeroMemory(&sel, sizeof(sel));
             ULONG fetched = 0;
             if (SUCCEEDED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) &&
                 fetched == 1 && sel.range != nullptr) {
-                pRange = sel.range;
+                tryRange(sel.range);
+                sel.range->Release();
             }
-        }
-        if (pRange != nullptr) {
-            RECT rc;
-            BOOL clipped = FALSE;
-            if (SUCCEEDED(pView->GetTextExt(ec, pRange, &rc, &clipped))) {
-                *_pOut = rc;
-                *_pOk = TRUE;
-            }
-            pRange->Release();
         }
         pView->Release();
     }

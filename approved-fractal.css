@@ -1,0 +1,27 @@
+/* User approved round 5 for preset 10/11. */
+body.lab-composed .ime-card[data-fractal-edge]{border:0!important;box-shadow:none!important;filter:none!important;backdrop-filter:none!important;overflow:hidden!important;padding:3px 10px!important;isolation:isolate;background:var(--bg)!important}
+.ime-card[data-fractal-edge] .ring,.ime-card[data-fractal-edge] .dc,.ime-card[data-fractal-edge]::before,.ime-card[data-fractal-edge]::after,.ime-card[data-fractal-edge] #hl,.ime-card[data-fractal-edge] .lab-pill,.ime-card[data-fractal-edge] .lab-fx,.ime-card[data-fractal-edge] #cand-pager{display:none!important}
+.ime-card[data-fractal-edge],.ime-card[data-fractal-edge] .cand-item,.ime-card[data-fractal-edge] .cand-text{animation:none!important;transition:none!important}
+.ime-card[data-fractal-edge] .cand-item{background:transparent!important;box-shadow:none!important;transform:none!important}
+.review-field{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:var(--bg)}
+.review-field i{position:absolute;inset:-12px;pointer-events:none;filter:blur(8px)}
+.review-field .field-a{background:radial-gradient(140px 48px at 15% 0%,rgba(255,122,182,.65),transparent 75%),radial-gradient(160px 52px at 45% 100%,rgba(255,170,110,.5),transparent 75%);animation:review-field-a 7s ease-in-out infinite alternate}
+.review-field .field-b{background:radial-gradient(150px 55px at 85% 0%,rgba(140,110,255,.55),transparent 75%),radial-gradient(130px 48px at 72% 100%,rgba(255,122,182,.45),transparent 75%);filter:blur(9px);animation:review-field-b 9s ease-in-out infinite alternate}
+body.light-theme .review-field .field-a{background:radial-gradient(140px 48px at 15% 0%,rgba(255,140,190,.55),transparent 75%),radial-gradient(160px 52px at 45% 100%,rgba(255,190,130,.45),transparent 75%)}
+body.light-theme .review-field .field-b{background:radial-gradient(150px 55px at 85% 0%,rgba(160,130,255,.45),transparent 75%),radial-gradient(130px 48px at 72% 100%,rgba(255,140,190,.38),transparent 75%)}
+@keyframes review-field-a{from{transform:translate(-20px,-6px) scale(1);opacity:.78}to{transform:translate(25px,6px) scale(1.15);opacity:1}}
+@keyframes review-field-b{from{transform:translate(20px,5px) scale(1.1);opacity:1}to{transform:translate(-25px,-5px) scale(.95);opacity:.75}}
+.review-field.paused i{animation-play-state:paused!important}
+.review-fill{position:absolute;left:0;top:0;z-index:1;pointer-events:none;background:var(--hbg);border-radius:999px;box-shadow:none;box-sizing:border-box;transform-origin:left top;will-change:transform}
+.ime-card[data-fractal-edge] .cand-list{position:relative;z-index:3}
+.ime-card[data-fractal-edge] .cand-item.active,.ime-card[data-fractal-edge] .cand-item.active .cand-idx{color:var(--hfg)!important;text-shadow:none!important}
+.ime-card[data-fractal-edge] .cand-item .cand-idx{color:inherit!important;opacity:.78!important}
+.ime-card[data-fractal-edge]{--normal-fg:#f4e9ff}
+body.light-theme .ime-card[data-fractal-edge]{--normal-fg:#3a1738}
+.ime-card[data-fractal-edge] .cand-item:not(.active){color:var(--normal-fg)!important}
+
+body.lab-composed .ime-card[data-fractal-edge]{background:transparent!important;border-radius:0!important;overflow:visible!important;clip-path:inset(0 round var(--edge-radius,18px))!important}
+.ime-card[data-fractal-edge] .review-field{overflow:visible}
+.ime-card[data-fractal-edge] .review-fill{border-radius:999px;will-change:auto}
+.ime-card[data-fractal-edge] .cand-item.active .cand-text{color:var(--hfg)!important;text-shadow:none!important}
+@media(prefers-reduced-motion:reduce){.review-field i{animation:none!important}}

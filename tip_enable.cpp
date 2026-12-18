@@ -31,8 +31,8 @@ int wmain(int argc, wchar_t** argv)
     hr = pProfiles->EnableLanguageProfile(kClsidTextService, kLang, kGuidProfile, enable ? TRUE : FALSE);
     wprintf(L"[enable] EnableLanguageProfile(%ls) hr=0x%08X\n", enable ? L"enable" : L"disable", (unsigned)hr);
 
-    HRESULT hr2 = pProfiles->EnableLanguageProfileByDefault(kClsidTextService, kLang, kGuidProfile, FALSE);
-    wprintf(L"[enable] EnableLanguageProfileByDefault(FALSE) hr=0x%08X\n", (unsigned)hr2);
+    HRESULT hr2 = pProfiles->EnableLanguageProfileByDefault(kClsidTextService, kLang, kGuidProfile, enable ? TRUE : FALSE);
+    wprintf(L"[enable] EnableLanguageProfileByDefault(%ls) hr=0x%08X\n", enable ? L"TRUE" : L"FALSE", (unsigned)hr2);
 
     pProfiles->Release();
     CoUninitialize();

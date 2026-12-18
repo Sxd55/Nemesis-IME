@@ -8,17 +8,51 @@
 *.map
 *.lib
 *.pch
+*.zip
 
 # Generated screenshots, reports and release builds
 /artifacts/
+/dist/
+/handoff/
+/.impeccable/
 /*.png
 /outputs/
+/tests/artifacts/
+
+# Historical UI review scratch pages (keep build-required vendor/assets & final decision ledgers)
+/proposals/*
+!/proposals/five-styles/
+/proposals/five-styles/*
+!/proposals/five-styles/vendor/
+!/proposals/ui-lab/
+/proposals/ui-lab/*
+!/proposals/ui-lab/contour.js
+!/proposals/menu-redesign/
+/proposals/menu-redesign/*
+!/proposals/menu-redesign/assets/
+!/proposals/mnemosyne-review/
+/proposals/mnemosyne-review/*
+!/proposals/mnemosyne-review/round-2/
+/proposals/mnemosyne-review/round-2/*
+!/proposals/mnemosyne-review/round-2/assets/
+!/proposals/micro-field-20261218/
+/proposals/micro-field-20261218/*
+!/proposals/micro-field-20261218/review-round-*.json
+!/proposals/legacy-redesign-20261218/
+/proposals/legacy-redesign-20261218/*
+!/proposals/legacy-redesign-20261218/final-approved-decisions.json
 
 # Runtime data and personal vocabulary
 *.log
 *.journal
 /tip_user_words.tsv
 /tip_user_words.tsv.*
+/tip_learn.tsv
+/tip_learn.tsv.*
+/tip_user_bigrams.tsv
+/tip_user_bigrams.tsv.*
+/tip_windows_*.tsv
+/tests/memory-synthetic-*/
 /_cache_*.txt
 /_build.txt
 /_cw.txt
@@ -31,6 +65,8 @@ node_modules/
 .vscode/
 __pycache__/
 *.pyc
+/playwright-report/
+/test-results/
 
 # Required vendored SDK import libraries
 !webview2_sdk/**/*.lib

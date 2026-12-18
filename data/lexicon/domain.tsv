@@ -1,0 +1,138 @@
+# Mnemosyne authored domain supplement, CC0-1.0, 2026-10-20.
+# word<TAB>explicit pinyin<TAB>frequency prior<TAB>category
+# No held-out benchmark data is read or copied by this file or generator.
+你好	ni hao	14000	conversation
+您好	nin hao	10000	conversation
+谢谢	xie xie	15000	conversation
+没事	mei shi	9000	conversation
+没关系	mei guan xi	9000	conversation
+不用客气	bu yong ke qi	7000	conversation
+辛苦了	xin ku le	7000	conversation
+辛苦你了	xin ku ni le	6000	conversation
+收到	shou dao	10000	conversation
+好的	hao de	16000	conversation
+好吧	hao ba	9000	conversation
+好的谢谢	hao de xie xie	6000	conversation
+等一下	deng yi xia	10000	conversation
+稍等一下	shao deng yi xia	7000	conversation
+一会儿	yi hui er	8000	conversation
+待会儿	dai hui er	5000	conversation
+马上回来	ma shang hui lai	6000	conversation
+明天见	ming tian jian	6500	conversation
+晚安	wan an	10000	conversation
+早上好	zao shang hao	8500	conversation
+不好意思	bu hao yi si	9000	conversation
+麻烦你了	ma fan ni le	6500	conversation
+真的吗	zhen de ma	7500	conversation
+当然可以	dang ran ke yi	6500	conversation
+没问题	mei wen ti	10000	conversation
+不要着急	bu yao zhao ji	6500	conversation
+记得吃饭	ji de chi fan	6000	conversation
+注意安全	zhu yi an quan	6500	conversation
+一路顺风	yi lu shun feng	6000	conversation
+微信	wei xin	12000	communication
+支付宝	zhi fu bao	10000	communication
+二维码	er wei ma	8500	communication
+验证码	yan zheng ma	10000	communication
+链接	lian jie	10000	communication
+登录	deng lu	11000	communication
+退出登录	tui chu deng lu	4500	communication
+手机号码	shou ji hao ma	6500	communication
+隐私保护	yin si bao hu	6000	communication
+个人信息	ge ren xin xi	7000	communication
+备份	bei fen	9000	computing
+恢复默认	hui fu mo ren	6000	computing
+系统设置	xi tong she zhi	7000	computing
+自动更新	zi dong geng xin	6500	computing
+版本更新	ban ben geng xin	6000	computing
+输入法	shu ru fa	10000	computing
+候选词	hou xuan ci	8000	computing
+拼音	pin yin	9000	computing
+全拼	quan pin	6500	computing
+简拼	jian pin	6000	computing
+双拼	shuang pin	6500	computing
+本地词库	ben di ci ku	6500	computing
+用户词库	yong hu ci ku	6500	computing
+自动学习	zi dong xue xi	6000	computing
+机器学习	ji qi xue xi	6500	computing
+深度学习	shen du xue xi	6500	computing
+人工智能	ren gong zhi neng	10000	computing
+大语言模型	da yu yan mo xing	7000	computing
+生成式人工智能	sheng cheng shi ren gong zhi neng	6000	computing
+提示词	ti shi ci	6500	computing
+上下文	shang xia wen	7000	computing
+开源	kai yuan	8500	computing
+源代码	yuan dai ma	7500	computing
+代码审查	dai ma shen cha	6500	computing
+单元测试	dan yuan ce shi	6500	computing
+自动化测试	zi dong hua ce shi	6500	computing
+持续集成	chi xu ji cheng	6500	computing
+异步任务	yi bu ren wu	6000	computing
+多线程	duo xian cheng	7000	computing
+内存泄漏	nei cun xie lou	6500	computing
+性能优化	xing neng you hua	7000	computing
+用户体验	yong hu ti yan	7500	computing
+应用程序	ying yong cheng xu	7500	computing
+快捷键	kuai jie jian	7500	computing
+分辨率	fen bian lv	7500	computing
+任务栏	ren wu lan	7000	computing
+浏览器	liu lan qi	8500	computing
+操作系统	cao zuo xi tong	8500	computing
+数据库	shu ju ku	8500	computing
+云计算	yun ji suan	6500	computing
+网络安全	wang luo an quan	7000	computing
+数据分析	shu ju fen xi	7000	computing
+新能源	xin neng yuan	7000	technology
+新能源汽车	xin neng yuan qi che	7000	technology
+充电桩	chong dian zhuang	6500	technology
+移动支付	yi dong zhi fu	6500	technology
+电子发票	dian zi fa piao	6500	work
+视频会议	shi pin hui yi	7000	work
+会议纪要	hui yi ji yao	6500	work
+工作计划	gong zuo ji hua	6500	work
+项目进度	xiang mu jin du	6500	work
+需求文档	xu qiu wen dang	6000	work
+截止日期	jie zhi ri qi	6500	work
+电子邮件	dian zi you jian	7000	work
+附件	fu jian	8500	work
+共享文件	gong xiang wen jian	6000	work
+外卖	wai mai	8500	life
+快递	kuai di	9500	life
+取件码	qu jian ma	6500	life
+配送	pei song	7000	life
+退款	tui kuan	8500	life
+预约	yu yue	8500	life
+挂号	gua hao	7500	life
+高铁	gao tie	8500	life
+地铁	di tie	9000	life
+身份证	shen fen zheng	9000	life
+居住证	ju zhu zheng	6000	life
+还款	huan kuan	8500	polyphone
+还钱	huan qian	7000	polyphone
+还书	huan shu	6000	polyphone
+银行	yin hang	10000	polyphone
+行长	hang zhang	7500	polyphone
+同行	tong hang	6500	polyphone
+行业	hang ye	10000	polyphone
+行为	xing wei	10000	polyphone
+行动	xing dong	10000	polyphone
+旅行	lv xing	9000	polyphone
+音乐	yin yue	10000	polyphone
+乐器	yue qi	7000	polyphone
+快乐	kuai le	10000	polyphone
+重庆	chong qing	8500	polyphone
+重量	zhong liang	9000	polyphone
+重要	zhong yao	12000	polyphone
+重新	chong xin	12000	polyphone
+重复	chong fu	8500	polyphone
+长大	zhang da	8500	polyphone
+成长	cheng zhang	9000	polyphone
+长度	chang du	8500	polyphone
+调试	tiao shi	7500	polyphone
+调查	diao cha	10000	polyphone
+调整	tiao zheng	10000	polyphone
+角色	jue se	8500	polyphone
+主角	zhu jue	8000	polyphone
+角度	jiao du	8500	polyphone
+觉得	jue de	14000	polyphone
+睡觉	shui jiao	10000	polyphone

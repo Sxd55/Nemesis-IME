@@ -25,11 +25,13 @@
 $ErrorActionPreference = 'Continue'
 
 $src  = Split-Path -Parent $MyInvocation.MyCommand.Path
-$dst  = Join-Path $env:LOCALAPPDATA 'MMfreeIME'
+$progFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+$dst  = Join-Path $progFiles 'NemesisIME'
+$dataDir = Join-Path $env:LOCALAPPDATA 'MMfreeIME'
 $clsid = '{3C914C65-C118-4EF8-B2D6-1A1C62312406}'
 $prof  = '{9F28DB9E-83AB-4B36-86C5-89CC5C01F58E}'
 $tipId = '0804:{3C914C65-C118-4EF8-B2D6-1A1C62312406}{9F28DB9E-83AB-4B36-86C5-89CC5C01F58E}'
-$files = @('tip_x64.dll', 'tip_lex.dat', 'tip_lex_ref10k.tsv', 'tip_enable.exe')
+$files = @('tip_x64.dll', 'tip_x86.dll', 'tip_lex.dat', 'tip_lex_ref10k.tsv', 'tip_enable.exe', 'MMfreeSetup.exe', 'MMfreeWebUI.exe', 'cand_web.html')
 
 # --- 用户学习数据（2026-09-27 硬要求）：卸载默认保留；清除须 -PurgeUserData 且二次确认 ---
 $userDataPatterns = @('tip_learn*', 'tip_csc_block*')
@@ -51,9 +53,55 @@ function Resolve-PurgeUserData() {
 
 function Step($n, $m) { Write-Host ("  [" + $n + "] " + $m) }
 
+function Test-IsAdmin() {
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-Object Security.Principal.WindowsPrincipal($id)
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+
+function Invoke-RegSvr([string]$regsvrExe, [string]$dllPath, [switch]$Unregister) {
+    $argStr = if ($Unregister) { '/u /s "' + $dllPath + '"' } else { '/s "' + $dllPath + '"' }
+    if (Test-IsAdmin) {
+        $p = Start-Process -FilePath $regsvrExe -ArgumentList $argStr -Wait -PassThru -WindowStyle Hidden
+    } else {
+        $p = Start-Process -FilePath $regsvrExe -ArgumentList $argStr -Verb RunAs -Wait -PassThru
+    }
+    return $p.ExitCode
+}
+
+function Grant-InstallDirAcl([string]$dir) {
+    if (-not (Test-Path $dir)) { return $false }
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    & $icacls $dir /grant '*S-1-15-2-1:(OI)(CI)RX' /grant '*S-1-15-2-2:(OI)(CI)RX' /grant '*S-1-5-32-545:(OI)(CI)RX' /T /C /Q | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-WebView2Runtime() {
+    $keys = @(
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    )
+    foreach ($k in $keys) {
+        try {
+            $pv = (Get-ItemProperty -Path $k -Name 'pv' -ErrorAction Stop).pv
+            if ($pv -and $pv -ne '0.0.0.0') { return $pv }
+        } catch {}
+    }
+    return ''
+}
+
 function AddInputMethod() {
     $list = Get-WinUserLanguageList
-    $zh = $list | Where-Object { $_.LanguageTag -eq 'zh-Hans-CN' } | Select-Object -First 1
+    $zh = $list | Where-Object { $_.LanguageTag -like 'zh-Hans*' -or $_.LanguageTag -eq 'zh-CN' } | Select-Object -First 1
+    if (-not $zh) {
+        try {
+            $zh = (New-WinUserLanguageList -Language 'zh-Hans-CN' | Select-Object -First 1)
+            if ($zh) { $list.Add($zh) }
+        } catch { return $false }
+    }
     if (-not $zh) { return $false }
     if (-not $zh.InputMethodTips.Contains($tipId)) {
         $zh.InputMethodTips.Add($tipId)
@@ -77,13 +125,21 @@ function RemoveInputMethod() {
 }
 
 function ResidueReport() {
-    Write-Host '  --- 残留检查 ---'
+    Write-Host '  --- 残留与状态检查 ---'
     $r1 = Test-Path ("HKLM:\SOFTWARE\Classes\CLSID\" + $clsid)
+    $r1x86 = Test-Path ("HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\" + $clsid)
     $r2 = Test-Path ("HKLM:\SOFTWARE\Microsoft\CTF\TIP\" + $clsid)
     $r3 = Test-Path ("HKCU:\SOFTWARE\Microsoft\CTF\TIP\" + $clsid)
-    Write-Host ("    注册表 CLSID(HKLM)      : " + $(if ($r1) { '存在' } else { '已清除' }))
+    $rImm = Test-Path ("HKLM:\SOFTWARE\Microsoft\CTF\TIP\" + $clsid + "\Category\Category\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}")
+    $rTray = Test-Path ("HKLM:\SOFTWARE\Microsoft\CTF\TIP\" + $clsid + "\Category\Category\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}")
+    $wv2 = Test-WebView2Runtime
+    Write-Host ("    注册表 CLSID 64位(HKLM) : " + $(if ($r1) { '存在' } else { '已清除' }))
+    Write-Host ("    注册表 CLSID 32位(WOW64): " + $(if ($r1x86) { '存在' } else { '未注册/已清除' }))
     Write-Host ("    注册表 CTF TIP(HKLM)    : " + $(if ($r2) { '存在' } else { '已清除' }))
     Write-Host ("    注册表 CTF TIP(HKCU)    : " + $(if ($r3) { '存在' } else { '已清除' }))
+    Write-Host ("    现代应用支持(IMMERSIVE) : " + $(if ($rImm) { '已启用' } else { '未注册' }))
+    Write-Host ("    任务栏图标支持(SYSTRAY) : " + $(if ($rTray) { '已启用' } else { '未注册' }))
+    Write-Host ("    WebView2 Runtime        : " + $(if ($wv2) { '已安装 (' + $wv2 + ')' } else { '未检测到（候选窗依赖 Microsoft Edge WebView2 Runtime）' }))
     $inList = $false
     foreach ($l in Get-WinUserLanguageList) { if ($l.InputMethodTips.Contains($tipId)) { $inList = $true } }
     Write-Host ("    用户输入法列表          : " + $(if ($inList) { '仍含本输入法' } else { '已移除' }))
@@ -408,13 +464,13 @@ function Uninstall-PolishComponent() {
 }
 # --- ④ 首次安装引导（-FirstRun）：只打印，不改任何状态 -----------------------------------------
 if ($FirstRun) {
-    Write-Host '=== MMfree 首次使用引导 ==='
+    Write-Host '=== Mnemosyne 首次使用引导 ==='
     Write-Host ''
     Write-Host '  [1/3] 把输入法加进来（一次性）'
     Write-Host '        ① 打开任意能打字的地方（记事本即可）'
-    Write-Host '        ② 按 Win+空格 循环切换输入法，列表里选 “MMfree 拼音”'
+    Write-Host '        ② 按 Win+空格 循环切换输入法，列表里选 “Mnemosyne 输入法”'
     Write-Host '        ③ 若列表里没有它：设置 → 时间和语言 → 语言和区域 → 中文(简体) → 语言选项'
-    Write-Host '           → 添加键盘 → 选 “MMfree 拼音”（或重跑 setup.ps1 -Install 的第 6 步）'
+    Write-Host '           → 添加键盘 → 选 “Mnemosyne 输入法”（或重跑 setup.ps1 -Install 的第 6 步）'
     Write-Host ''
     Write-Host '  [2/3] 启动两个助手'
     Write-Host ('        · 纠错助手（学习闸门）：' + (Join-Path $dst 'csc\csc_tray.exe'))
@@ -481,13 +537,24 @@ if (($AutostartOn -or $CscAutostart -or $PolishAutostart) -and -not $Install) {
 }
 
 if ($Install) {
-    Write-Host '=== MMfree 拼音输入法 安装 ==='
-    Step 1 ("目标目录 " + $dst)
+    $installLog = Join-Path $env:TEMP 'Nemesis-Install.log'
+    try { Start-Transcript -Path $installLog -Force | Out-Null } catch {}
+    Write-Host '=== Nemesis 输入法 安装 ==='
+    Step 1 ("目标安装目录 " + $dst + "（用户数据目录 " + $dataDir + "）")
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
-    Step 2 '复制文件（DLL + 词库 + 参照表 + 启用器）'
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    # 先停止旧的候选窗辅助宿主与设置中心，避免升级时旧进程占用文件或继续显示旧界面（不关闭任何用户应用）
+    Get-Process MMfreeWebUI,MMfreeSetup -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 250
+    # 清理上次覆盖升级遗留且已释放的 .old_* 备份文件
+    Get-ChildItem $dst -Filter '*.old_*' -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+    }
+    Step 2 '复制程序文件（64/32 位 TSF DLL + 词库 + 候选窗 + 设置中心 + 启用器）'
+    $copyFailed = @()
     foreach ($f in $files) {
         $s = Join-Path $src $f
-        if (-not (Test-Path $s)) { Write-Host ("    缺失源文件：" + $f); continue }
+        if (-not (Test-Path $s)) { Write-Host ("    缺失源文件：" + $f); $copyFailed += $f; continue }
         $d = Join-Path $dst $f
         try {
             Copy-Item $s $d -Force -ErrorAction Stop
@@ -501,6 +568,24 @@ if ($Install) {
                 Write-Host ("    " + $f + " -> " + $d + "（旧文件被占用，已改名换位）")
             } catch {
                 Write-Host ("    " + $f + " 复制失败：" + $_.Exception.Message)
+                $copyFailed += $f
+            }
+        }
+    }
+    if ($copyFailed.Count -gt 0) {
+        Write-Host ("    安装终止，必要文件未复制：" + ($copyFailed -join ', '))
+        try { Stop-Transcript | Out-Null } catch {}
+        exit 1
+    }
+    Step 2.5 '配置安装目录访问权限（允许 Win11 记事本/Edge/UWP AppContainer 与普通用户加载）'
+    $aclOk = Grant-InstallDirAcl $dst
+    Write-Host ("    icacls AppContainer/Users RX: " + $(if ($aclOk) { '成功' } else { '警告（请检查目录权限）' }))
+    if ((Test-Path $dataDir) -and ($dataDir.TrimEnd('\') -ine $dst.TrimEnd('\'))) {
+        # 从老版本（%LOCALAPPDATA%\MMfreeIME）平滑覆盖升级：仅清理旧版程序副本，完整保留用户配置/词库/剪贴板历史
+        foreach ($legacyBin in $files) {
+            $lp = Join-Path $dataDir $legacyBin
+            if (Test-Path $lp) {
+                Remove-Item $lp -Force -ErrorAction SilentlyContinue
             }
         }
     }
@@ -553,23 +638,44 @@ if ($Install) {
             Write-Host '    未安装（可选）。要装：把组件 zip 放到 tsf_tip\components，再跑 setup.ps1 -InstallPolish'
         }
     }
-    Step 4 '注册 CLSID / CTF（需要一次管理员确认）'
-    $p = Start-Process -FilePath regsvr32.exe -ArgumentList @('/s', (Join-Path $dst 'tip_x64.dll')) -Verb RunAs -Wait -PassThru
-    Write-Host ("    regsvr32 exit=" + $p.ExitCode)
-    Step 5 '启用用户语言档案（zh-CN）'
+    Step 4 '注册 32 位与 64 位 CLSID / CTF（含现代应用 IMMERSIVESUPPORT 与任务栏图标支持）'
+    $regsvr32 = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
+    $regsvr64 = if (Test-Path (Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe')) { Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe' } else { Join-Path $env:SystemRoot 'System32\regsvr32.exe' }
+    $dll86 = Join-Path $dst 'tip_x86.dll'
+    $dll64 = Join-Path $dst 'tip_x64.dll'
+    if ((Test-Path $regsvr32) -and (Test-Path $dll86)) {
+        $ec86 = Invoke-RegSvr $regsvr32 $dll86
+        Write-Host ("    regsvr32(x86) exit=" + $ec86)
+        if ($ec86 -ne 0) { Write-Host '    32 位 TSF 注册失败，安装终止。'; try { Stop-Transcript | Out-Null } catch {}; exit 1 }
+    }
+    $ec64 = Invoke-RegSvr $regsvr64 $dll64
+    Write-Host ("    regsvr32(x64) exit=" + $ec64)
+    if ($ec64 -ne 0) { Write-Host '    64 位 TSF 注册失败，安装终止。'; try { Stop-Transcript | Out-Null } catch {}; exit 1 }
+    Step 5 '启用机器默认与当前用户语言档案（zh-CN）'
     $e = Join-Path $dst 'tip_enable.exe'
     if (Test-Path $e) { & $e enable }
     Step 6 '加入用户输入法列表'
     $added = AddInputMethod
-    Write-Host ("    " + $(if ($added) { '已加入（Win+空格 可切换）' } else { '已在列表中' }))
-    Step 7 '完成。请测试：记事本 -> Win+空格 切到 MMfree -> 输入 jt/nh 出候选'
+    Write-Host ("    " + $(if ($added) { '已加入（Win+空格 可切换）' } else { '已在列表中或已启用默认中文输入法' }))
+    Step 6.5 '检查 WebView2 Runtime（候选窗渲染依赖）'
+    $wv2Ver = Test-WebView2Runtime
+    if ($wv2Ver) {
+        Write-Host ("    WebView2 Runtime 已就绪：" + $wv2Ver)
+    } else {
+        Write-Host '    [WARN] 未检测到 Microsoft Edge WebView2 Runtime！'
+        Write-Host '           客户机若未安装 WebView2 Runtime，切换输入法后无法弹出候选窗。'
+        Write-Host '           请安装微软官方 Evergreen WebView2 Runtime 后重新切换输入法。'
+    }
+    Step 7 '完成。请测试：记事本/浏览器 -> Win+空格 切到 Nemesis -> 右下角出现 中/英 图标并输入拼音出候选'
     Write-Host '    首次使用引导（三步上手 + 授权说明）：powershell -ExecutionPolicy Bypass -File setup.ps1 -FirstRun'
     ResidueReport
+    try { Stop-Transcript | Out-Null } catch {}
+    if (-not $wv2Ver) { exit 2 }
     exit 0
 }
 
 if ($InstallPolish) {
-    Write-Host '=== MMfree 润色组件 安装 / 更新 ==='
+    Write-Host '=== Mnemosyne 润色组件 安装 / 更新 ==='
     if (-not (Install-PolishComponent)) {
         Write-Host '  安装失败（见上）；现有版本未被破坏。'
         exit 1
@@ -582,7 +688,7 @@ if ($InstallPolish) {
 }
 
 if ($UninstallPolish) {
-    Write-Host '=== MMfree 润色组件 卸载（仅组件） ==='
+    Write-Host '=== Mnemosyne 润色组件 卸载（仅组件） ==='
     if (-not (Uninstall-PolishComponent)) {
         Write-Host '  卸载未完成（见上）；输入法本体未受影响。可重跑本命令（幂等）。'
         exit 1
@@ -591,11 +697,20 @@ if ($UninstallPolish) {
 }
 
 if ($PostInstall) {
-    Write-Host '=== MMfree 安装器侧动作（-PostInstall：不复制文件，只注册/启用/加列表/启动助手） ==='
-    Step 4 '注册 CLSID / CTF（安装器已提升权限；此处不会再弹 UAC）'
-    $p = Start-Process -FilePath regsvr32.exe -ArgumentList @('/s', (Join-Path $dst 'tip_x64.dll')) -Verb RunAs -Wait -PassThru
-    Write-Host ("    regsvr32 exit=" + $p.ExitCode)
-    Step 5 '启用用户语言档案（zh-CN）'
+    Write-Host '=== Nemesis 安装器侧动作（-PostInstall：不复制文件，只配置权限/注册/启用/加列表） ==='
+    [void](Grant-InstallDirAcl $dst)
+    Step 4 '注册 32 位与 64 位 CLSID / CTF（安装器已提升权限；此处不会再弹 UAC）'
+    $regsvr32 = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
+    $regsvr64 = if (Test-Path (Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe')) { Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe' } else { Join-Path $env:SystemRoot 'System32\regsvr32.exe' }
+    $dll86 = Join-Path $dst 'tip_x86.dll'
+    $dll64 = Join-Path $dst 'tip_x64.dll'
+    if ((Test-Path $regsvr32) -and (Test-Path $dll86)) {
+        $ec86 = Invoke-RegSvr $regsvr32 $dll86
+        Write-Host ("    regsvr32(x86) exit=" + $ec86)
+    }
+    $ec64 = Invoke-RegSvr $regsvr64 $dll64
+    Write-Host ("    regsvr32(x64) exit=" + $ec64)
+    Step 5 '启用机器默认与当前用户语言档案（zh-CN）'
     $e = Join-Path $dst 'tip_enable.exe'
     if (Test-Path $e) { & $e enable } else { Write-Host '    （缺 tip_enable.exe，跳过）' }
     Step 6 '加入用户输入法列表'
@@ -614,7 +729,7 @@ if ($PostInstall) {
 }
 
 if ($Uninstall) {
-    Write-Host '=== MMfree 拼音输入法 卸载 ==='
+    Write-Host '=== Mnemosyne 输入法 卸载 ==='
     Step 1 '从用户输入法列表移除'
     $rm = RemoveInputMethod
     Write-Host ("    " + $(if ($rm) { '已移除' } else { '原本不在列表中' }))
@@ -632,11 +747,23 @@ if ($Uninstall) {
     } else {
         Write-Host '    已停止 csc_tray；润色组件进程/自启不动作（仅主包口径；全清请加 -WithPolish）'
     }
-    Step 4 '注销 CLSID / CTF（需要一次管理员确认）'
+    Step 4 '注销 32 位与 64 位 CLSID / CTF'
+    Get-Process MMfreeWebUI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $regsvr32 = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
+    $regsvr64 = if (Test-Path (Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe')) { Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe' } else { Join-Path $env:SystemRoot 'System32\regsvr32.exe' }
+    $dll86 = Join-Path $dst 'tip_x86.dll'
+    if ((Test-Path $regsvr32) -and (Test-Path $dll86)) {
+        $ec86 = Invoke-RegSvr $regsvr32 $dll86 -Unregister
+        Write-Host ("    regsvr32(x86) /u exit=" + $ec86)
+    }
     $dll = Join-Path $dst 'tip_x64.dll'
+    if (-not (Test-Path $dll)) {
+        $legacyDll = Join-Path $dataDir 'tip_x64.dll'
+        if (Test-Path $legacyDll) { $dll = $legacyDll }
+    }
     if (Test-Path $dll) {
-        $p = Start-Process -FilePath regsvr32.exe -ArgumentList @('/u', '/s', $dll) -Verb RunAs -Wait -PassThru
-        Write-Host ("    regsvr32 /u exit=" + $p.ExitCode)
+        $ec64 = Invoke-RegSvr $regsvr64 $dll -Unregister
+        Write-Host ("    regsvr32(x64) /u exit=" + $ec64)
     } else {
         Write-Host '    （安装目录无 DLL，跳过注销）'
     }
@@ -697,7 +824,7 @@ if ($Uninstall) {
     exit 0
 }
 
-Write-Host '=== MMfree 拼音输入法 状态 ==='
+Write-Host '=== Mnemosyne 输入法 状态 ==='
 ResidueReport
 Write-Host ("  用法：setup.ps1 -Install / -Uninstall / -Verify")
 Write-Host ("        分档：-Install [-WithPolish] / -InstallPolish [-PolishZip <zip>] / -UninstallPolish / -Uninstall [-WithPolish]")

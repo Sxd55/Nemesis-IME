@@ -1,0 +1,30 @@
+/* 2026-12-17 第二轮定案（用户授权直接决策并接入正式版）：
+   A 剪贴板面板竖排+角标+空占位；B 混输英文西文等宽；C3 液态光学浅色背景自动深色字。 */
+
+/* A. 剪贴板面板（仅 Ctrl+Shift+V 呼出时附加 .clip-panel，拼音候选保持横排） */
+body.lab-composed .ime-card.ime-card.clip-panel{flex-direction:column!important;align-items:stretch!important;max-width:min(360px,var(--host-max-width,360px))!important;padding-top:6px!important;padding-bottom:6px!important}
+body.lab-composed .ime-card.ime-card.clip-panel .cand-list{flex-direction:column!important;align-items:stretch!important;gap:2px!important;width:100%!important;min-width:0!important}
+body.lab-composed .ime-card.ime-card.clip-panel .cand-item{justify-content:flex-start!important;width:100%!important;max-width:100%!important;min-width:0!important;overflow:hidden!important;box-sizing:border-box!important}
+body.lab-composed .ime-card.ime-card.clip-panel .cand-text,
+body.lab-composed .ime-card.ime-card.clip-panel .cand-word{max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important}
+body.lab-composed .ime-card.ime-card.clip-panel[data-look="dot-field"]{border-radius:16px!important;padding:8px 14px!important}
+body.lab-composed .ime-card.ime-card.clip-panel[data-look="glass-surface"]{padding:8px 14px!important}
+body.lab-composed .ime-card.ime-card.clip-panel #cand-pager{align-self:flex-end}
+.clip-badge{position:relative;z-index:3;align-self:flex-start;font:600 11px/16px "Microsoft YaHei UI",sans-serif;padding:0 6px;margin:1px 0 3px;
+  border:1px solid currentColor;border-radius:3px;opacity:.78;color:var(--fg,currentColor)}
+body.lab-composed .ime-card.ime-card.clip-empty .cand-item{opacity:.55;font-style:italic}
+/* 防止 template 中的 .cand-item:hover 8% 浅灰底色覆盖已选中项的 --hbg，导致 17/28/29 悬停发白 */
+body.lab-composed .cand-item.active:hover{background:var(--hbg)}
+
+/* B. 中英混输候选里的英文部分 */
+.cand-text .latin,.cand-word .latin{font-family:"Cascadia Mono","Consolas",monospace;font-weight:600;letter-spacing:0}
+
+/* C3. 27 液态光学在浅色桌面背景上自动切换深色字（深色背景保持白字不变） */
+body.lab-composed .ime-card[data-look="glass-surface"].glass-dark-text .cand-item,
+body.lab-composed .ime-card[data-look="glass-surface"].glass-dark-text .cand-item.active,
+body.lab-composed .ime-card[data-look="glass-surface"].glass-dark-text .cand-item:hover,
+body.lab-composed .ime-card[data-look="glass-surface"].glass-dark-text .cand-text,
+body.lab-composed .ime-card[data-look="glass-surface"].glass-dark-text .cand-idx{
+  color:#121a2c!important;
+  text-shadow:0 0 2px rgba(255,255,255,.85),0 1px 4px rgba(255,255,255,.7)!important;
+}

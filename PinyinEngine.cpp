@@ -1,4 +1,4 @@
-// PinyinEngine.cpp - 拼音纠错引擎实现（逐项对应交接文档 §二十一）
+﻿// PinyinEngine.cpp - 拼音纠错引擎实现（逐项对应交接文档 §二十一）
 #include "PinyinEngine.h"
 
 #ifdef _WIN32
@@ -694,12 +694,24 @@ int Engine::Bonus(const std::string& key, const std::string& display) const
     if (it == mem_.end()) return 0;
     std::unordered_map<std::string, std::pair<int, double>>::const_iterator jt = it->second.find(display);
     if (jt == it->second.end()) return 0;
-    return jt->second.first * LEARN_W;
+    const auto* row = _memory.Find({ key, display });
+    if (!row || !row->Count()) return 0;
+    if (!row->strong) return (std::min)(row->Count(), 2) * LEARN_W;
+    double newest = row->strongLast;
+    for (const auto& option : it->second) {
+        const auto* evidence = _memory.Find({ key, option.first });
+        if (evidence && evidence->strong) newest = (std::max)(newest, evidence->strongLast);
+    }
+    // A recent deliberate alternative must beat repetitions of a default parse.
+    // The bonus is capped and never changes the separate faithful/tier marker.
+    if (row->strongLast >= newest) return LEARN_MAX_COUNT * LEARN_W;
+    return (std::min)(row->Count(), 4) * LEARN_W;
 }
 
 // ---------------- 对外：Correct ----------------
 std::vector<NCand> Engine::Correct(const std::string& raw, int nbest)
 {
+    if (nbest <= 0) return {};
     std::string norm = Norm(raw);
     std::string key;
     for (size_t i = 0; i < norm.size(); ++i)
@@ -716,18 +728,29 @@ std::vector<NCand> Engine::Correct(const std::string& raw, int nbest)
         }
         parts.push_back(cur);
 
-        State acc; acc.cost = 0; acc.freq = 0;
+        State initial; initial.cost = 0; initial.freq = 0;
+        std::vector<State> combined(1, initial);
         bool ok = true;
         for (size_t p = 0; p < parts.size(); ++p) {
             if (parts[p].empty()) continue;
             std::vector<State> r = Segment(parts[p]);
             if (r.empty()) r = GreedySegment(parts[p]);
             if (r.empty()) { ok = false; break; }
-            acc.cost += r[0].cost;
-            acc.freq += r[0].freq;
-            for (size_t k = 0; k < r[0].seq.size(); ++k) acc.seq.push_back(r[0].seq[k]);
+            // Apostrophes constrain boundaries, not the alternatives inside each part.
+            // Keep a bounded beam so sentence ranking can still choose xi an vs xian.
+            std::vector<State> next;
+            for (const State& left : combined) for (const State& right : r) {
+                if (left.seq.size() + right.seq.size() > MAX_SYLLABLES) continue;
+                State joined = left;
+                joined.cost += right.cost;
+                joined.freq += right.freq;
+                joined.seq.insert(joined.seq.end(), right.seq.begin(), right.seq.end());
+                PushState(next, joined);
+            }
+            combined.swap(next);
+            if (combined.empty()) { ok = false; break; }
         }
-        if (ok && !acc.seq.empty()) results.push_back(acc);
+        if (ok && !combined.empty() && !combined[0].seq.empty()) results.swap(combined);
     } else {
         // 简拼：纯声母串（含单字母声母如 l/d/w 及多字母纯声母串如 xdm/jt）优先按简拼展开
         bool noVowel = (key.size() >= 1);
@@ -775,6 +798,16 @@ std::vector<NCand> Engine::Correct(const std::string& raw, int nbest)
         c.pinyin = disp;
         c.cost = results[i].cost - Bonus(key, disp);
         c.kind = results[i].kind;
+        auto spelling = [](const std::string& value) {
+            std::string out;
+            for (char ch : value) {
+                if (ch == ' ' || ch == '\'') continue;
+                if (ch == 'v' && !out.empty() && std::strchr("jqxy", out.back())) ch = 'u';
+                out += ch;
+            }
+            return out;
+        };
+        c.faithful = c.kind == 1 || spelling(disp) == spelling(key);
         nbestOut.push_back(c);
         if ((int)nbestOut.size() >= nbest) break;
     }
@@ -800,193 +833,78 @@ std::vector<NCand> Engine::Correct(const std::string& raw, int nbest)
     return nbestOut;
 }
 
-// ---------------- 学习表（多宿主加固：读-合并-原子回写 + 增量日志）----------------
-typedef std::unordered_map<std::string, std::unordered_map<std::string, std::pair<int, double>>> LearnMap;
-
-static bool ReadTsv(const std::string& path, LearnMap& out)
+// ---------------- local memory: event deltas, generation and atomic idle save ----------------
+void Engine::SyncMemory()
 {
-    std::ifstream f(path.c_str());
-    if (!f) return false;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        size_t a = line.find('\t');
-        if (a == std::string::npos) continue;
-        size_t b = line.find('\t', a + 1);
-        if (b == std::string::npos) continue;
-        size_t c = line.find('\t', b + 1);
-        std::string key = line.substr(0, a);
-        std::string disp = line.substr(a + 1, b - a - 1);
-        int cnt = atoi(line.substr(b + 1, (c == std::string::npos ? line.size() : c) - b - 1).c_str());
-        double last = (c == std::string::npos) ? 0.0 : atof(line.substr(c + 1).c_str());
-        std::pair<int, double>& e = out[key][disp];
-        if (cnt > e.first) e.first = cnt;
-        if (last > e.second) e.second = last;
+    mem_.clear();
+    for (const auto& pair : _memory.Rows()) {
+        const auto fields = memory::Split(pair.first);
+        if (fields.size() == 2 && pair.second.Count() > 0)
+            mem_[fields[0]][fields[1]] = { pair.second.Count(), pair.second.last };
     }
-    return true;
 }
 
-static bool WriteTsvAtomic(const std::string& path, const LearnMap& m)
+void Engine::RecordMemory(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection, int delta)
 {
-    std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp.c_str(), std::ios::trunc);
-        if (!f) return false;
-        for (LearnMap::const_iterator it = m.begin(); it != m.end(); ++it)
-            for (std::unordered_map<std::string, std::pair<int, double>>::const_iterator jt = it->second.begin();
-                 jt != it->second.end(); ++jt)
-                f << it->first << "\t" << jt->first << "\t" << jt->second.first << "\t" << jt->second.second << "\n";
-        f.flush();
-        if (!f) return false;
-    }
-#ifdef _WIN32
-    return MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    std::remove(path.c_str());
-    return std::rename(tmp.c_str(), path.c_str()) == 0;
-#endif
-}
-
-// 列出 <学习表>.*.journal（各宿主的增量日志；跨宿主合并的输入之一）
-static std::vector<std::string> ListJournals(const std::string& path)
-{
-    std::vector<std::string> v;
-    std::string dir = ".";
-    std::string base = path;
-    size_t p = path.find_last_of("\\/");
-    if (p != std::string::npos) { dir = path.substr(0, p); base = path.substr(p + 1); }
-#ifdef _WIN32
-    std::string pat = dir + "\\" + base + ".*.journal";
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pat.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return v;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            v.push_back(dir + "\\" + std::string(fd.cFileName));
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
-#else
-    (void)base;
-#endif
-    return v;
-}
-
-// 重放日志：每行 = 一次增量（key \t display）
-static int ReplayJournal(const std::string& jf, LearnMap& m, double now)
-{
-    std::ifstream f(jf.c_str());
-    if (!f) return 0;
-    int n = 0;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty()) continue;
-        size_t a = line.find('\t');
-        if (a == std::string::npos) continue;
-        std::string key = line.substr(0, a);
-        std::string disp = line.substr(a + 1);
-        if (key.empty() || disp.empty()) continue;
-        std::pair<int, double>& e = m[key][disp];
-        if (e.first < LEARN_MAX_COUNT) e.first += 1;    // 与 Learn 同口径的封顶
-        e.second = now;
-        ++n;
-    }
-    return n;
-}
-
-void Engine::AppendJournal(const std::string& key, const std::string& display)
-{
-    if (_journalPath.empty() || key.empty() || display.empty()) return;
-    std::ofstream f(_journalPath.c_str(), std::ios::app);
-    if (!f) return;
-    f << key << "\t" << display << "\n";
-    f.flush();
-    _pending++;
-}
-
-void Engine::Learn(const std::string& rawInput, const std::string& chosenSeq)
-{
-    std::string norm = Norm(rawInput);
+    const auto norm = Norm(rawInput);
     std::string key;
-    for (size_t i = 0; i < norm.size(); ++i)
-        if (norm[i] != '\'' && norm[i] != ' ') key += norm[i];
-
-    std::pair<int, double>& ent = mem_[key][chosenSeq];
-    if (ent.first < LEARN_MAX_COUNT) ent.first += 1;    // 封顶：不加则不再增长（仍刷新时间）
-    ent.second = (double)time(nullptr);
-    AppendJournal(key, chosenSeq);      // 立即落盘增量：异常退出不丢最近学习
+    for (char c : norm) if (c != '\'' && c != ' ') key += c;
+    if (!_memory.Record({ key, chosenSeq }, explicitSelection, delta)) return;
+    const auto* row = _memory.Find({ key, chosenSeq });
+    if (row && row->Count() > 0) mem_[key][chosenSeq] = { row->Count(), row->last };
+    else {
+        auto found = mem_.find(key);
+        if (found != mem_.end()) { found->second.erase(chosenSeq); if (found->second.empty()) mem_.erase(found); }
+    }
 }
-
-// Save：① 读回磁盘 TSV 与他人 journal 增量 ② 与内存取 max / 累加 ③ 原子回写 ④ 并入成功后清理 journal
+void Engine::Learn(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection)
+{
+    LearnWithReceipt(rawInput, chosenSeq, explicitSelection);
+}
+memory::Receipt Engine::LearnWithReceipt(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection)
+{
+    const auto norm = Norm(rawInput); std::string key;
+    for (char c : norm) if (c != '\'' && c != ' ') key += c;
+    auto receipt = _memory.RecordWithReceipt({ key, chosenSeq }, explicitSelection);
+    if (receipt.Valid()) {
+        const auto* row = _memory.Find({ key, chosenSeq });
+        if (row && row->Count() > 0) mem_[key][chosenSeq] = {row->Count(), row->last};
+    }
+    return receipt;
+}
+bool Engine::CanUndoReceipt(const memory::Receipt& receipt) const { return _memory.CanUndoReceipt(receipt); }
+bool Engine::UndoReceipt(const memory::Receipt& receipt)
+{
+    if (!_memory.UndoReceipt(receipt)) return false;
+    SyncMemory(); return true;
+}
+void Engine::UndoLearn(const std::string& rawInput, const std::string& chosenSeq, bool explicitSelection)
+{
+    RecordMemory(rawInput, chosenSeq, explicitSelection, -1);
+}
 bool Engine::Save(const std::string& path)
 {
-#ifdef _WIN32
-    if (_journalPath.empty())
-        _journalPath = path + "." + std::to_string((unsigned long)GetCurrentProcessId()) + ".journal";
-#else
-    if (_journalPath.empty()) _journalPath = path + ".journal";
-#endif
-    double now = (double)time(nullptr);
-
-    LearnMap disk;
-    ReadTsv(path, disk);
-
-    std::vector<std::string> js = ListJournals(path);
-    for (size_t i = 0; i < js.size(); ++i) {
-        if (js[i] == _journalPath) continue;         // 自己的增量已在内存（避免重复计数）
-        ReplayJournal(js[i], mem_, now);
-    }
-    for (LearnMap::const_iterator it = disk.begin(); it != disk.end(); ++it) {
-        for (std::unordered_map<std::string, std::pair<int, double>>::const_iterator jt = it->second.begin();
-             jt != it->second.end(); ++jt) {
-            std::pair<int, double>& e = mem_[it->first][jt->first];
-            if (jt->second.first > e.first) e.first = jt->second.first;     // 计数取 max（幂等）
-            if (jt->second.second > e.second) e.second = jt->second.second;
-        }
-    }
-    if (!WriteTsvAtomic(path, mem_)) return false;
-    for (size_t i = 0; i < js.size(); ++i)
-#ifdef _WIN32
-        DeleteFileA(js[i].c_str());
-#else
-        std::remove(js[i].c_str());
-#endif
-    _pending = 0;
-    return true;
+    if (!_memory.Save(path)) return false;
+    SyncMemory(); return true;
 }
-
+bool Engine::AdoptMemorySnapshot(const memory::Store& saved)
+{
+    if (!_memory.AdoptSavedSnapshot(saved)) return false;
+    SyncMemory(); return true;
+}
 bool Engine::Load(const std::string& path)
 {
-#ifdef _WIN32
-    _journalPath = path + "." + std::to_string((unsigned long)GetCurrentProcessId()) + ".journal";
-#else
-    _journalPath = path + ".journal";
-#endif
-    LearnMap disk;
-    bool hadFile = ReadTsv(path, disk);
-    for (LearnMap::const_iterator it = disk.begin(); it != disk.end(); ++it)
-        for (std::unordered_map<std::string, std::pair<int, double>>::const_iterator jt = it->second.begin();
-             jt != it->second.end(); ++jt)
-            mem_[it->first][jt->first] = jt->second;
-
-    // 重放全部 journal（含本 pid 的历史日志：进程重启后同 pid 也要能取回）
-    std::vector<std::string> js = ListJournals(path);
-    int replayed = 0;
-    double now = (double)time(nullptr);
-    for (size_t i = 0; i < js.size(); ++i) replayed += ReplayJournal(js[i], mem_, now);
-
-    // 紧凑化：并入成功才删日志（失败保留，下次再并）
-    if (hadFile || replayed > 0) {
-        if (WriteTsvAtomic(path, mem_)) {
-            for (size_t i = 0; i < js.size(); ++i)
-#ifdef _WIN32
-                DeleteFileA(js[i].c_str());
-#else
-                std::remove(js[i].c_str());
-#endif
-            _pending = 0;
-        }
-    }
-    return hadFile || replayed > 0;
+    if (!_memory.Load(path)) return false;
+    SyncMemory(); return true;
+}
+bool Engine::Export(const std::string& path) const
+{
+    return _memory.Export(path);
+}
+bool Engine::ClearMemory()
+{
+    if (!_memory.Clear()) return false;
+    SyncMemory(); return true;
 }
 
 } // namespace py

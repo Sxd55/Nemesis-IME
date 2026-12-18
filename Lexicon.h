@@ -1,8 +1,9 @@
-// Lexicon.h - 拼音串 -> 汉字候选（词库外置：tip_lex.dat 与 DLL 同目录，mmap 惰性加载）
+﻿// Lexicon.h - 拼音串 -> 汉字候选（词库外置：tip_lex.dat 与 DLL 同目录，mmap 惰性加载）
 #pragma once
 
 #include <string>
 #include <vector>
+#include "LocalMemoryStore.h"
 
 namespace py {
 
@@ -51,6 +52,15 @@ public:
     // sylUsed：该候选消费的音节数（-1=整串；>0=前缀候选，只上屏前 sylUsed 个音节，剩余继续打）
     struct ScoredCand { std::wstring w; long long score; int tier; int sylUsed; };
     std::vector<ScoredCand> CandidatesForScored(const std::string& pinyinSeq, bool runSentenceDp = true) const;
+    struct AbbreviatedCand {std::wstring word;std::string pinyin;long long score;bool dictionaryWord=false;};
+    std::vector<AbbreviatedCand> LookupAbbreviation(const std::string& raw,int limit=24) const;
+
+    // Pure-data copies for a background durable flush; call clone/adopt on the
+    // owning TIP thread, never share mutable Lexicon/Engine objects with workers.
+    memory::Store UserWordsMemorySnapshot() const;
+    memory::Store UserBigramsMemorySnapshot() const;
+    bool AdoptUserWordsMemorySnapshot(const memory::Store& saved);
+    bool AdoptUserBigramsMemorySnapshot(const memory::Store& saved);
 
     size_t WordCount() const;
     size_t CharCount() const;
@@ -66,23 +76,34 @@ public:
     // 用户自定义与自造词库（tip_user_words.tsv）
     bool LoadUserWords(const std::string& path);
     bool SaveUserWords(const std::string& path);
-    void LearnWord(const std::string& pinyinSeq, const std::wstring& word);
+    void LearnWord(const std::string& pinyinSeq, const std::wstring& word, bool explicitSelection = true);
+    memory::Receipt LearnWordWithReceipt(const std::string& pinyinSeq, const std::wstring& word, bool explicitSelection = true);
+    bool CanUndoWordReceipt(const memory::Receipt& receipt) const;
+    bool UndoWordReceipt(const memory::Receipt& receipt);
+    void UndoLearnWord(const std::string& pinyinSeq, const std::wstring& word, bool explicitSelection = true);
     size_t UserWordCount() const;
     int PendingUserWords() const;
     void ClearUserWords();
     void PruneUserWords(double maxAgeDays = 60.0, size_t maxCap = 5000);
 
     // 单声母偏好自学习与黄金首选（例如 'l' -> "了", 'd' -> "的"）
-    void LearnInitialChar(char initial, const std::wstring& ch);
+    void LearnInitialChar(char initial, const std::wstring& ch, bool explicitSelection = true);
+    memory::Receipt LearnInitialCharWithReceipt(char initial, const std::wstring& ch, bool explicitSelection = true);
+    void UndoLearnInitialChar(char initial, const std::wstring& ch, bool explicitSelection = true);
     std::wstring GetInitialChar(char initial) const;
 
     // 查询指定拼音/简拼的用户词（按频次降序）
     std::vector<std::wstring> LookupUserWords(const std::string& pinyinSeq) const;
+    std::vector<ScoredCand> LookupUserWordsScored(const std::string& pinyinSeq) const;
 
     // 动态用户二元搭配自学习（第三阶段：打字习惯即时蒸馏与联想预测）
     bool LoadUserBigrams(const std::string& path);
     bool SaveUserBigrams(const std::string& path);
-    void LearnBigram(const std::string& leftSyls, const std::string& rightSyls, const std::wstring& rightText);
+    void LearnBigram(const std::string& leftSyls, const std::string& rightSyls, const std::wstring& rightText, bool explicitSelection = true);
+    memory::Receipt LearnBigramWithReceipt(const std::string& leftSyls, const std::string& rightSyls, const std::wstring& rightText, bool explicitSelection = true);
+    bool CanUndoBigramReceipt(const memory::Receipt& receipt) const;
+    bool UndoBigramReceipt(const memory::Receipt& receipt);
+    void UndoLearnBigram(const std::string& leftSyls, const std::string& rightSyls, const std::wstring& rightText, bool explicitSelection = true);
     size_t UserBigramCount() const;
     int PendingUserBigrams() const;
     void ClearUserBigrams();

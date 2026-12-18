@@ -1,0 +1,22 @@
+const {test,expect}=require('@playwright/test');
+const {pathToFileURL}=require('url'),path=require('path');
+test('independent glass reference: geometry, interruptible hover, refraction and review',async({page})=>{
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(pathToFileURL(path.resolve('proposals/glass-desktop-refraction/index.html')).href);
+ await expect(page.locator('.cand-item')).toHaveCount(7);
+ await expect.poll(()=>page.evaluate(()=>window.IMEGlassSurface.diagnostics().filterUpdates)).toBeGreaterThan(0);
+ await page.locator('#pattern').click();await page.waitForTimeout(200);
+ const bent=await page.locator('.stage').screenshot();
+ await page.locator('#effect').click();await page.waitForTimeout(200);const plain=await page.locator('.stage').screenshot();expect(bent.equals(plain)).toBe(false);
+ await page.locator('#effect').click();
+ for(let i=0;i<14;i++)await page.locator('.cand-item').nth(i%7).hover();
+ await page.waitForTimeout(180);expect(await page.evaluate(()=>window.IMEGlassSurface.diagnostics().animations)).toBe(0);
+ await page.locator('#page').click();await expect(page.locator('.cand-item')).toHaveCount(5);
+ await page.locator('#size').click();await page.waitForTimeout(180);
+ await expect(page.locator('#decision')).toHaveValue('');
+ await page.screenshot({path:'artifacts/glass-desktop-refraction.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});await page.waitForTimeout(200);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
+ await page.screenshot({path:'artifacts/glass-desktop-refraction-narrow.png',fullPage:true});
+ expect(errors).toEqual([]);
+});

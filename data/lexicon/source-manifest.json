@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "repo": "mozillazg/pinyin-data",
+      "commit": "9e5e9bdfe8add694300e0cc93a27b803b68377f9",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "data/lexicon/sources/mozillazg__pinyin-data__pinyin.txt",
+          "url": "https://raw.githubusercontent.com/mozillazg/pinyin-data/9e5e9bdfe8add694300e0cc93a27b803b68377f9/pinyin.txt",
+          "sha256": "7365b877d2a60f64d13de522ad882ce928c7b60c4c5d26fe3c89783e72ab1115",
+          "bytes": 985553,
+          "role": "data"
+        },
+        {
+          "path": "data/lexicon/sources/mozillazg__pinyin-data__LICENSE",
+          "url": "https://raw.githubusercontent.com/mozillazg/pinyin-data/9e5e9bdfe8add694300e0cc93a27b803b68377f9/LICENSE",
+          "sha256": "9c048697be2502a16e8bcb282d5d465a07295b2def0ffb05a269c5d39dbe1586",
+          "bytes": 1076,
+          "role": "license"
+        }
+      ]
+    },
+    {
+      "repo": "mozillazg/phrase-pinyin-data",
+      "commit": "cee0ed6e6e4898580cafd2bd5e3723e20b214aa0",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "data/lexicon/sources/mozillazg__phrase-pinyin-data__large_pinyin.txt",
+          "url": "https://raw.githubusercontent.com/mozillazg/phrase-pinyin-data/cee0ed6e6e4898580cafd2bd5e3723e20b214aa0/large_pinyin.txt",
+          "sha256": "4cf565635a092f3911a7f560fc604aa1a05c95a121488fb28562f3dd2d1441f7",
+          "bytes": 9140226,
+          "role": "data"
+        },
+        {
+          "path": "data/lexicon/sources/mozillazg__phrase-pinyin-data__LICENSE",
+          "url": "https://raw.githubusercontent.com/mozillazg/phrase-pinyin-data/cee0ed6e6e4898580cafd2bd5e3723e20b214aa0/LICENSE",
+          "sha256": "89ac55df747e4776088c3e77531ef61b973a1a59dd8e6a4548a58996da9a4f70",
+          "bytes": 1066,
+          "role": "license"
+        }
+      ]
+    },
+    {
+      "repo": "fxsjy/jieba",
+      "commit": "67fa2e36e72f69d9134b8a1037b83fbb070b9775",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "data/lexicon/sources/fxsjy__jieba__jieba__dict.txt",
+          "url": "https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/jieba/dict.txt",
+          "sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+          "bytes": 5071852,
+          "role": "data"
+        },
+        {
+          "path": "data/lexicon/sources/fxsjy__jieba__LICENSE",
+          "url": "https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/LICENSE",
+          "sha256": "18ba0984839f85853b29fadaf992f7dba8fd0ca0fbeae34de2b8735222dc7a37",
+          "bytes": 1075,
+          "role": "license"
+        }
+      ]
+    }
+  ],
+  "normalization": "NFC text; NFD tone stripping; u-diaeresis -> v; lowercase; explicit syllable boundaries; BMP only for binary v2"
+}
