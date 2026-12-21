@@ -4,7 +4,13 @@
   1. **第一阶段（先审思路与参考示例，不得直接写皮肤原型）**：后续每次新增皮肤、修改皮肤或重做老预设前，必须**先向用户汇报设计思路**——每个预设提供多个备选创意方案，并附上调研找到的真实 UI / 特效网站示例（带具体效果名与链接），等待用户审核定方向；
   2. **第二阶段（审定方向后再做交互原型审核）**：只有用户审核通过了思路与具体方案后，才开始制作独立交互皮肤原型页交给用户审核；只有用户明确留用的最终原型，才允许接入正式 `cand_web.html` 与打包发布。
 
-- 2026-12-18 最新（2026.12.18.3 / nemesis-auto-update-1）：
+- 2026-12-21 最新（2026.12.21.1 / mnemosyne-twin-springs-helios-1 · 已发布 GitHub Release）：
+  - **品牌正式回归 `Mnemosyne` + 「双泉」徽标 + 默认皮肤 `D02 赫利孔极光液` + 全套「深曜极光」原生 UI + 即时生效设置，并已发布 [v2026.12.21.1](https://github.com/Sxd55/Nemesis-IME/releases/tag/v2026.12.21.1)**（含 `Mnemosyne-Setup.*` 与桥接 `Nemesis-Setup.*`）：
+    - 徽标终审 [proposals/mnemosyne-twin-springs-20261221/final-approved.json](proposals/mnemosyne-twin-springs-20261221/final-approved.json)（`C · 旋流双滴 × 1. 赫利孔极光`）；默认皮肤终审 [proposals/mnemosyne-default-skin-20261221/final-approved.json](proposals/mnemosyne-default-skin-20261221/final-approved.json)（`ID 35 · 赫利孔极光液 / ds-ether`，新增 `approved-helios-ether.css/js`，预设增至 **17 套**，`0/21` 自动回退至 `35`，新装默认 `style=35`）；套件 UI 终审 [proposals/mnemosyne-suite-ui-20261221/final-approved.json](proposals/mnemosyne-suite-ui-20261221/final-approved.json)（`深曜极光 Helios Obsidian`，设置中心移除「保存并应用」按钮，点击预设/字号/标点开关即时保存生效）。
+    - 保留原 COM CLSID、TSF Profile GUID、`%LOCALAPPDATA%\MMfreeIME\`、`Uninstall\NemesisIME`、`Run\NemesisWebUI` 与 `.nemesis-installed` 向后兼容；覆盖升级自动清理旧 `Nemesis` 快捷方式；过渡期暂保留 `https://github.com/Sxd55/Nemesis-IME` 仓库路径并通过双轨桥接让 `v2026.12.18.3` 用户无缝一键升级。
+    - 最新产出 **[dist/Mnemosyne-Setup.exe](dist/Mnemosyne-Setup.exe)**（21,295,415 字节，SHA256 `e1c70da8af90204fe8a7f7c6e1a3656f43f10af32d3e6d2384e27cebeb77a8da`，`MMFREE03` 10 文件逐字节校验通过）。已通过 `build-update-test.cmd`（111 项）、`build-settings-update-test.cmd`（49 项）、`build-approved-settings-test.cmd`（32 夹具 + 17 实图缩略图 + 无保存按钮及即时写入断言）、正式 `cand_web.html` 17 套交叉切换/剪贴板对齐 `dx=0/dy=0`（0 报错）及全套真实 Win32/GDI+ 窗口实截图目视验视。本机 `C:\Program Files\NemesisIME` 未覆盖。详细记录见 [RELEASE-20261217.md](RELEASE-20261217.md) 与 `artifacts/release-20261221-1/`。以下 `.3` 及更早为历史记录。
+
+- 2026-12-18（2026.12.18.3 / nemesis-auto-update-1 历史记录）：
   - **已上传公开 GitHub 仓库 `https://github.com/Sxd55/Nemesis-IME` 并落地微信/QQ 式全套一键自动更新**（同步发布首个 GitHub Release `v2026.12.18.3` 含 `Nemesis-Setup.exe` 与 `Nemesis-Setup.json`）：
     - 升级 `update-service.h`、`settings-updates.h`、`build-version.h` 与 `package-installer.ps1`：预置默认仓库 `https://github.com/Sxd55/Nemesis-IME`（默认开启每日自动检查）、支持 4 段版本号与 `Nemesis-Setup.exe`/`Nemesis-Setup.json`、新增 `api.github.com` 限流（403/429）自动切换 `releases/latest` 302 跳转 + `Nemesis-Setup.json` 伴随清单的零限流双通道、受限 GitHub 白名单 HTTPS 流式下载器与 **CNG 流式 SHA256 + `MZ`/`MMFREE03` 封包结构双重校验**；
     - 新增原生「发现新版本」更新弹窗 `update-prompt-window.h`（`MMfreeSetup.exe /update-prompt`），同步升级 `approved-settings-native.h`（设置中心内嵌更新卡片与实时下载进度条）、`MMfreeSetup.cpp`、`tip_settings.cpp`、`MMfreeWebUI.cpp`（后台每日静默检测拉起弹窗，支持跳过版本与 24h 冷却）与 `installer-stub.cpp`（`/update` 免点击无缝升级、临时包清理与 3 秒自动关闭）；新增一键发版脚本 `tools/publish-release.ps1` 并重写 GitHub 展示版 `README.md`；

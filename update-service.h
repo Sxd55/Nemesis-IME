@@ -1,5 +1,5 @@
 #pragma once
-// Nemesis 自动更新核心服务（GitHub Releases 检查 + 安全 HTTPS 下载 + 流式 SHA256 与 MMFREE03 安装包校验）。
+// Mnemosyne 自动更新核心服务（GitHub Releases 检查 + 安全 HTTPS 下载 + 流式 SHA256 与 MMFREE03 安装包校验）。
 // 仅访问经过白名单校验的 GitHub HTTPS 域名，绝不上传任何用户输入、个人记忆或设备标识。
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -698,7 +698,7 @@ inline bool ExtractTagFromLatestRedirect(const Repository& repo, const std::stri
 
 // 依据已验证的 tag 与伴随 manifest JSON 拼装与 GitHub Releases API 同构的 JSON 供 Interpret 统一校验
 inline std::string BuildSyntheticReleaseJson(const Repository& repo, const std::string& tag, const std::string& manifestJsonBody) {
-    std::string exeName = "Nemesis-Setup.exe";
+    std::string exeName = "Mnemosyne-Setup.exe";
     std::string sha256;
     std::string sizeDigits;
     std::string notes = "已从 GitHub Releases 检测到新版本，点击「立即更新」即可一键下载并升级安装。";
@@ -711,7 +711,7 @@ inline std::string BuildSyntheticReleaseJson(const Repository& repo, const std::
         if (Parser(trimmed).Parse(root)) {
             hasManifest = true;
             if (auto n = root.Get("name", Json::String)) {
-                if (n->text == "Nemesis-Setup.exe" || n->text == "Mnemosyne-Setup.exe" || n->text == "MMfreeIME-Setup.exe") {
+                if (n->text == "Mnemosyne-Setup.exe" || n->text == "Nemesis-Setup.exe" || n->text == "MMfreeIME-Setup.exe") {
                     exeName = n->text;
                 }
             }
@@ -730,13 +730,14 @@ inline std::string BuildSyntheticReleaseJson(const Repository& repo, const std::
         }
     }
 
+    const std::string jsonName = (exeName == "Nemesis-Setup.exe") ? "Nemesis-Setup.json" : "Mnemosyne-Setup.json";
     const std::string pageUrl = repo.Url() + "/releases/tag/" + tag;
     const std::string exeUrl = repo.Url() + "/releases/download/" + tag + "/" + exeName;
-    const std::string jsonUrl = repo.Url() + "/releases/download/" + tag + "/Nemesis-Setup.json";
+    const std::string jsonUrl = repo.Url() + "/releases/download/" + tag + "/" + jsonName;
 
     std::string out = "{";
     out += "\"tag_name\":\"" + JsonEscape(tag) + "\",";
-    out += "\"name\":\"Nemesis " + JsonEscape(tag) + "\",";
+    out += "\"name\":\"Mnemosyne " + JsonEscape(tag) + "\",";
     out += "\"draft\":false,";
     out += "\"prerelease\":false,";
     out += "\"html_url\":\"" + JsonEscape(pageUrl) + "\",";
@@ -748,7 +749,7 @@ inline std::string BuildSyntheticReleaseJson(const Repository& repo, const std::
     if (!sha256.empty()) out += ",\"digest\":\"sha256:" + sha256 + "\"";
     out += "}";
     if (hasManifest) {
-        out += ",{\"name\":\"Nemesis-Setup.json\",\"browser_download_url\":\"" + JsonEscape(jsonUrl) + "\"}";
+        out += ",{\"name\":\"" + jsonName + "\",\"browser_download_url\":\"" + JsonEscape(jsonUrl) + "\"}";
     }
     out += "]}";
     return out;
@@ -810,7 +811,9 @@ inline Response FetchGitHubWebFallback(HINTERNET session, const Repository& repo
         return out;
     }
     std::string manifestBody;
-    ReadTrustedSmallText(session, repo.Url() + "/releases/download/" + tag + "/Nemesis-Setup.json", nullptr, manifestBody);
+    if (!ReadTrustedSmallText(session, repo.Url() + "/releases/download/" + tag + "/Mnemosyne-Setup.json", nullptr, manifestBody)) {
+        ReadTrustedSmallText(session, repo.Url() + "/releases/download/" + tag + "/Nemesis-Setup.json", nullptr, manifestBody);
+    }
     out.httpStatus = 200;
     out.body = BuildSyntheticReleaseJson(repo, tag, manifestBody);
     return out;
@@ -822,7 +825,7 @@ inline Response FetchGitHub(const Repository& repo) {
     Response out;
     Repository valid;
     if (!ParseRepository(repo.Url(), valid)) { out.error = ERROR_INVALID_PARAMETER; return out; }
-    detail::HttpHandle session(WinHttpOpen(L"Nemesis-Update/2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    detail::HttpHandle session(WinHttpOpen(L"Mnemosyne-Update/2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) { out.error = GetLastError(); return out; }
     if (!WinHttpSetTimeouts(session, 8000, 8000, 8000, 12000)) { out.error = GetLastError(); return out; }
     detail::HttpHandle connection(WinHttpConnect(session, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
@@ -906,20 +909,26 @@ inline Result Interpret(const Repository& repo, const Version& installed, const 
         return result;
     }
 
-    int bestPriority = 0; // 2 = Nemesis-Setup.exe, 1 = Mnemosyne-Setup.exe / MMfreeIME-Setup.exe
+    int bestPriority = 0; // 3 = Mnemosyne-Setup.exe, 2 = Nemesis-Setup.exe, 1 = MMfreeIME-Setup.exe
+    int bestManifestPriority = 0; // 2 = Mnemosyne-Setup.json, 1 = Nemesis-Setup.json
     for (const auto& asset : assets->array) {
         auto name = asset.Get("name", detail::Json::String);
         if (!name) continue;
-        if (name->text == "Nemesis-Setup.json") {
-            auto murl = asset.Get("browser_download_url", detail::Json::String);
-            if (murl && RepositoryUrl(murl->text, repo, "/releases/download/" + tag->text + "/" + name->text)) {
-                result.manifestUrl = murl->text;
+        if (name->text == "Mnemosyne-Setup.json" || name->text == "Nemesis-Setup.json") {
+            int mprio = (name->text == "Mnemosyne-Setup.json") ? 2 : 1;
+            if (mprio > bestManifestPriority) {
+                auto murl = asset.Get("browser_download_url", detail::Json::String);
+                if (murl && RepositoryUrl(murl->text, repo, "/releases/download/" + tag->text + "/" + name->text)) {
+                    bestManifestPriority = mprio;
+                    result.manifestUrl = murl->text;
+                }
             }
             continue;
         }
         int prio = 0;
-        if (name->text == "Nemesis-Setup.exe") prio = 2;
-        else if (name->text == "Mnemosyne-Setup.exe" || name->text == "MMfreeIME-Setup.exe") prio = 1;
+        if (name->text == "Mnemosyne-Setup.exe") prio = 3;
+        else if (name->text == "Nemesis-Setup.exe") prio = 2;
+        else if (name->text == "MMfreeIME-Setup.exe") prio = 1;
         if (prio <= bestPriority) continue;
 
         auto download = asset.Get("browser_download_url", detail::Json::String);
@@ -989,7 +998,7 @@ inline DownloadOutcome DownloadGitHubReleaseAsset(
         return out;
     }
 
-    detail::HttpHandle session(WinHttpOpen(L"Nemesis-Update/2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    detail::HttpHandle session(WinHttpOpen(L"Mnemosyne-Update/2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) {
         out.systemError = GetLastError();
         out.errorMessage = L"初始化 Windows 网络模块失败。";

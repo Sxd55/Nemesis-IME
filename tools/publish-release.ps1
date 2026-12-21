@@ -22,17 +22,17 @@ try {
     $tag = "v$version"
 
     if (-not $SkipBuild) {
-        Write-Host "[1/3] 编译并封包 Nemesis-Setup.exe ($tag)..." -ForegroundColor Cyan
+        Write-Host "[1/3] 编译并封包 Mnemosyne-Setup.exe ($tag)..." -ForegroundColor Cyan
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'package-installer.ps1')
         if ($LASTEXITCODE -ne 0) { throw 'package-installer.ps1 执行失败。' }
-        Copy-Item -LiteralPath (Join-Path $root 'artifacts\release\Nemesis-Setup.exe') -Destination (Join-Path $root 'dist\Nemesis-Setup.exe') -Force
-        Copy-Item -LiteralPath (Join-Path $root 'artifacts\release\Nemesis-Setup.json') -Destination (Join-Path $root 'dist\Nemesis-Setup.json') -Force
+        Copy-Item -LiteralPath (Join-Path $root 'artifacts\release\Mnemosyne-Setup.exe') -Destination (Join-Path $root 'dist\Mnemosyne-Setup.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $root 'artifacts\release\Mnemosyne-Setup.json') -Destination (Join-Path $root 'dist\Mnemosyne-Setup.json') -Force
     }
 
-    $exePath = Join-Path $root 'artifacts\release\Nemesis-Setup.exe'
-    $jsonPath = Join-Path $root 'artifacts\release\Nemesis-Setup.json'
+    $exePath = Join-Path $root 'artifacts\release\Mnemosyne-Setup.exe'
+    $jsonPath = Join-Path $root 'artifacts\release\Mnemosyne-Setup.json'
     if (-not (Test-Path -LiteralPath $exePath) -or -not (Test-Path -LiteralPath $jsonPath)) {
-        throw '未找到 artifacts/release/Nemesis-Setup.exe 或 Nemesis-Setup.json。'
+        throw '未找到 artifacts/release/Mnemosyne-Setup.exe 或 Mnemosyne-Setup.json。'
     }
 
     Write-Host "[2/3] 校验 MMFREE03 安装包完整性与 SHA256..." -ForegroundColor Cyan
@@ -43,7 +43,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'validate-release-installer.py 校验未通过。' }
     }
 
-    # 将更新说明同步写入 Nemesis-Setup.json，确保即使 api.github.com 触发限流也能展示完整中文更新日志
+    # 将更新说明同步写入 Mnemosyne-Setup.json，确保即使 api.github.com 触发限流也能展示完整中文更新日志
     $resolvedNotes = ''
     if ($NotesFile -and (Test-Path -LiteralPath $NotesFile)) {
         $resolvedNotes = [IO.File]::ReadAllText($NotesFile, [Text.Encoding]::UTF8).Trim()
@@ -56,12 +56,18 @@ try {
         $mfText = ($mfObj | ConvertTo-Json -Depth 6) + "`n"
         [IO.File]::WriteAllText($jsonPath, $mfText, [Text.UTF8Encoding]::new($false))
         if (Test-Path -LiteralPath (Join-Path $root 'dist')) {
-            [IO.File]::WriteAllText((Join-Path $root 'dist\Nemesis-Setup.json'), $mfText, [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $root 'dist\Mnemosyne-Setup.json'), $mfText, [Text.UTF8Encoding]::new($false))
         }
     }
 
+    # 过渡期同时上传一份同名 Nemesis-Setup.exe / .json 桥接包，确保仍停留在 v2026.12.18.3 的旧客户端可无感一键升级至 Mnemosyne
+    $bridgeExe = Join-Path $root 'artifacts\release\Nemesis-Setup.exe'
+    $bridgeJson = Join-Path $root 'artifacts\release\Nemesis-Setup.json'
+    Copy-Item -LiteralPath $exePath -Destination $bridgeExe -Force
+    Copy-Item -LiteralPath $jsonPath -Destination $bridgeJson -Force
+
     Write-Host "[3/3] 发布 GitHub Release $tag 到 $Repo..." -ForegroundColor Cyan
-    $ghArgs = @('release', 'create', $tag, $exePath, $jsonPath, '--repo', $Repo, '--title', "Nemesis 输入法 $tag")
+    $ghArgs = @('release', 'create', $tag, $exePath, $jsonPath, $bridgeExe, $bridgeJson, '--repo', $Repo, '--title', "Mnemosyne 输入法 $tag")
     if ($NotesFile -and (Test-Path -LiteralPath $NotesFile)) {
         $ghArgs += @('--notes-file', $NotesFile)
     } elseif ($Notes) {

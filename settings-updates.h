@@ -109,9 +109,9 @@ inline std::wstring MakeTempInstallerPath(const std::string& versionTag) {
     DWORD n = GetTempPathW(MAX_PATH, temp);
     std::wstring dir = (n > 0 && n < MAX_PATH) ? std::wstring(temp, n) : L".\\";
     if (!dir.empty() && dir.back() != L'\\') dir.push_back(L'\\');
-    dir += L"Nemesis-Updates";
+    dir += L"Mnemosyne-Updates";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\Nemesis-Setup-" + SanitizeFilenameToken(versionTag) + L".exe";
+    return dir + L"\\Mnemosyne-Setup-" + SanitizeFilenameToken(versionTag) + L".exe";
 }
 
 inline bool ReadBytes(const std::wstring& path, std::string& bytes, DWORD& error) {

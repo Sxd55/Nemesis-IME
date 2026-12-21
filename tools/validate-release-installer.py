@@ -1,14 +1,17 @@
-"""校验 artifacts/release/Nemesis-Setup.exe 的 MMFREE03 内嵌 10 文件（含 64/32 位 TSF DLL 与独立图形卸载器）逐字节 SHA256 与 manifest。"""
+"""校验 artifacts/release/Mnemosyne-Setup.exe 的 MMFREE03 内嵌 10 文件（含 64/32 位 TSF DLL 与独立图形卸载器）逐字节 SHA256 与 manifest。"""
 from pathlib import Path
 import hashlib, json, struct
 
 ROOT = Path(__file__).resolve().parents[1]
 REL = ROOT / 'artifacts' / 'release'
-OUT_DIR = ROOT / 'artifacts' / 'release-20261218-3'
+OUT_DIR = ROOT / 'artifacts' / 'release-20261221-1'
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-manifest = json.loads((REL / 'Nemesis-Setup.json').read_text('utf-8-sig'))
-pkg_path = REL / 'Nemesis-Setup.exe'
+manifest_path = REL / 'Mnemosyne-Setup.json'
+if not manifest_path.exists():
+    manifest_path = REL / 'Nemesis-Setup.json'
+manifest = json.loads(manifest_path.read_text('utf-8-sig'))
+pkg_path = REL / manifest['name']
 pkg = pkg_path.read_bytes()
 pkg_sha = hashlib.sha256(pkg).hexdigest()
 assert pkg_sha == manifest['sha256'], 'package sha256 mismatch'

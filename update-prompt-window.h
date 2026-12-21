@@ -64,10 +64,10 @@ inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
     HGDIOBJ old = SelectObject(mem, bmp);
     {
         Gdiplus::Graphics g(mem);
-        g.Clear(mnsettings::C(mnsettings::kSurface));
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
         g.ScaleTransform(s, s);
+        mnsettings::DrawBackdrop(g, W, H);
         st->hits.clear();
 
         auto addHit = [&](float x, float y, float w, float h, int act) {
@@ -75,25 +75,29 @@ inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
         };
         auto drawBtn = [&](const std::wstring& label, float x, float y, float w, float h, int act, bool primary, bool enabled = true) {
             const bool over = act == st->hover, down = act == st->pressed;
-            COLORREF bg = primary ? mnsettings::kAccent : RGB(235, 240, 233);
-            if (!enabled) bg = RGB(228, 233, 226);
-            else if (down) bg = primary ? RGB(40, 74, 34) : RGB(214, 226, 208);
-            else if (over) bg = primary ? RGB(48, 86, 42) : RGB(224, 233, 220);
-            mnsettings::Round(g, x, y, w, h, 7.f, bg);
+            if (primary && enabled) {
+                mnsettings::RoundHelios(g, x, y, w, h, 8.f, down ? 0.86f : (over ? 1.10f : 1.0f));
+            } else {
+                COLORREF bg = enabled ? (down ? mnsettings::kSoftDown : (over ? mnsettings::kSoftHover : mnsettings::kSoft)) : RGB(23, 21, 40);
+                mnsettings::Round(g, x, y, w, h, 8.f, bg);
+                mnsettings::StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, 8.f, enabled && over ? mnsettings::kAccent : mnsettings::kBorder, 1.f);
+            }
             mnsettings::Text(g, label, x + 6.f, y, w - 12.f, h, 12.5f,
-                             enabled ? (primary ? mnsettings::kSurface : mnsettings::kInk) : mnsettings::kMuted, primary, true);
+                             enabled ? (primary ? RGB(255, 255, 255) : mnsettings::kInk) : mnsettings::kMuted, primary, true);
             if (enabled) addHit(x, y, w, h, act);
         };
 
-        // 外框
-        Gdiplus::Pen borderPen(mnsettings::C(RGB(204, 215, 200)), 1.f);
+        // 外框与顶边双泉极光细线
+        Gdiplus::Pen borderPen(mnsettings::C(mnsettings::kBorder), 1.f);
         g.DrawRectangle(&borderPen, 0.5f, 0.5f, W - 1.f, H - 1.f);
+        mnsettings::DrawAuroraEdge(g, W, 2.f);
 
         // 顶栏（品牌 Logo + 发现新版本标题 + 关闭按钮）
         mnsettings::BrandMark(g, 20.f, 16.f, 24.f);
-        mnsettings::Text(g, L"Nemesis 输入法", 52.f, 14.f, 160.f, 28.f, 15.f, mnsettings::kInk, true);
-        mnsettings::Round(g, 174.f, 17.f, 84.f, 22.f, 11.f, RGB(225, 240, 220));
-        mnsettings::Text(g, L"发现新版本", 174.f, 17.f, 84.f, 22.f, 11.f, mnsettings::kAccent, true, true);
+        mnsettings::Text(g, L"Mnemosyne 输入法", 52.f, 14.f, 152.f, 28.f, 15.f, mnsettings::kInk, true);
+        mnsettings::Round(g, 208.f, 17.f, 84.f, 22.f, 11.f, RGB(24, 24, 56));
+        mnsettings::StrokeRound(g, 208.5f, 17.5f, 83.f, 21.f, 10.5f, mnsettings::kIndigo, 1.f, 145);
+        mnsettings::Text(g, L"发现新版本", 208.f, 17.f, 84.f, 22.f, 11.f, mnsettings::kSkyText, true, true);
         if (!snap.downloading) {
             drawBtn(L"×", W - 44.f, 12.f, 30.f, 30.f, ActClose, false, true);
         }
@@ -105,13 +109,12 @@ inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
         if (snap.assetSize > 0) {
             verLine += L"  (" + imesettings::update_detail::FormatBytes(snap.assetSize) + L")";
         }
-        mnsettings::Text(g, verLine, 22.f, 66.f, W - 44.f, 24.f, 12.5f, mnsettings::kInk, true);
+        mnsettings::Text(g, verLine, 22.f, 66.f, W - 44.f, 24.f, 12.5f, mnsettings::kSkyText, true);
 
         // 更新日志内容区
         const float boxX = 22.f, boxY = 98.f, boxW = W - 44.f, boxH = 148.f;
-        mnsettings::Round(g, boxX, boxY, boxW, boxH, 9.f, RGB(255, 255, 255));
-        Gdiplus::Pen boxPen(mnsettings::C(RGB(218, 226, 214)), 1.f);
-        g.DrawRectangle(&boxPen, boxX, boxY, boxW, boxH);
+        mnsettings::Round(g, boxX, boxY, boxW, boxH, 10.f, mnsettings::kCard);
+        mnsettings::StrokeRound(g, boxX + 0.5f, boxY + 0.5f, boxW - 1.f, boxH - 1.f, 10.f, mnsettings::kBorder, 1.f);
 
         std::wstring notes = snap.releaseNotes;
         if (notes.empty()) {
@@ -125,17 +128,17 @@ inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
         const float statusY = 258.f;
         if (snap.downloading || snap.stage == imesettings::UpdateStage::ReadyToInstall || snap.stage == imesettings::UpdateStage::Launching) {
             const float barW = W - 44.f, barH = 10.f;
-            mnsettings::Round(g, 22.f, statusY, barW, barH, 5.f, RGB(224, 232, 221));
+            mnsettings::Round(g, 22.f, statusY, barW, barH, 5.f, mnsettings::kTrack);
             const int pct = (std::max)(0, (std::min)(100, snap.downloadPercent));
             const float fillW = barW * (float)pct / 100.f;
             if (fillW > 2.f) {
-                mnsettings::Round(g, 22.f, statusY, (std::max)(10.f, fillW), barH, 5.f, mnsettings::kAccent);
+                mnsettings::RoundHelios(g, 22.f, statusY, (std::max)(10.f, fillW), barH, 5.f, 1.f);
             }
             const std::wstring prog = snap.progressText.empty() ? snap.statusText : snap.progressText;
             mnsettings::Text(g, prog, 22.f, statusY + 15.f, barW - 46.f, 20.f, 11.5f, mnsettings::kMuted);
-            mnsettings::Text(g, std::to_wstring(pct) + L"%", W - 66.f, statusY + 15.f, 44.f, 20.f, 11.5f, mnsettings::kAccent, true, true);
+            mnsettings::Text(g, std::to_wstring(pct) + L"%", W - 66.f, statusY + 15.f, 44.f, 20.f, 11.5f, mnsettings::kSkyText, true, true);
         } else {
-            COLORREF msgColor = (snap.stage == imesettings::UpdateStage::Failed) ? RGB(178, 52, 46) : mnsettings::kMuted;
+            COLORREF msgColor = (snap.stage == imesettings::UpdateStage::Failed) ? RGB(248, 113, 113) : mnsettings::kMuted;
             mnsettings::Text(g, snap.statusText, 22.f, statusY + 4.f, W - 44.f, 26.f, 12.f, msgColor);
         }
 
@@ -214,6 +217,8 @@ inline LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     switch (msg) {
     case WM_CREATE: {
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
         DWORD corner = 2; // DWMWCP_ROUND
         DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
         mnbrand::ApplyWindowIcons(hwnd, GetModuleHandleW(nullptr));
@@ -420,7 +425,7 @@ inline int RunUpdatePromptWindow(HINSTANCE hInst, imesettings::UpdateController&
     HWND hwnd = CreateWindowExW(
         WS_EX_APPWINDOW | WS_EX_TOPMOST,
         wc.lpszClassName,
-        L"Nemesis 输入法 · 发现新版本",
+        L"Mnemosyne 输入法 · 发现新版本",
         WS_POPUP | WS_SYSMENU,
         x, y, pw, ph,
         nullptr, nullptr, hInst, &st);

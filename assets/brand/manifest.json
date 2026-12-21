@@ -1,6 +1,7 @@
 {
-  "approval": "proposals/mnemosyne-review/round-4/review-export-20261021.json",
-  "selected": "chorus-violet",
+  "approval": "proposals/mnemosyne-twin-springs-20261221/final-approved.json",
+  "selected": "twin-springs/twindrops/helios-violet",
+  "cite": "Pausanias《希腊志》9.39.8",
   "external_requests": [],
   "icons": [
     {
@@ -17,8 +18,8 @@
         128,
         256
       ],
-      "sha256": "17bff31788fa93ee0b34cc1429cfa50961f784d56cc830bfe375e4497be2528e",
-      "source_sha256": "c8c4f31a7a77de6b9ad5f16a3ce8c608515701e99cf21be83bb714c1e95b446c",
+      "sha256": "e93b559d3ee1b6644110c9bd7df72afa4af426b6ba0ab4c56185045ca8a4f28f",
+      "source_sha256": "076cbc62792f0bd7e85ba14759f50a12dd71641da8f67d2144124133d2350fde",
       "geometry_matches_approved": true
     },
     {
@@ -35,8 +36,8 @@
         128,
         256
       ],
-      "sha256": "974e4138074351f1d6c11079dce9273fedbaf9a05e4ca25429b0d6faed53936e",
-      "source_sha256": "cc4308201d6a5ab4ff1ef5f4b41b98e56115f041339f6bd0a7cb7b502ca07ac7",
+      "sha256": "a10ffd8618510cc36a413e2c98e140debcbb7997bc7b1edd9c0b610949c07735",
+      "source_sha256": "7d0f9298c4db1597f2cf690f147cca5e66881f4f7d3a06071cf4d1ca768b79f1",
       "geometry_matches_approved": true
     },
     {
@@ -53,8 +54,8 @@
         128,
         256
       ],
-      "sha256": "29bf47c52129690a5df104a7e2294c14dd0ce47b41ee21240881ba6e7f1c37e4",
-      "source_sha256": "942f2e6d7117e16003b55e47c8dce2b428aecb73cb138a2f9f15ac259681b0fe",
+      "sha256": "bdd606f8e28b2d885115c5388a826ef0c758606c5cb349f82d8f70320c8281b8",
+      "source_sha256": "0cccb9a60c2b9c196850187dd7331836bdeaaf07a35b50d958ad8161d2f6503b",
       "geometry_matches_approved": true
     }
   ]

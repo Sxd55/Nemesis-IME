@@ -169,13 +169,13 @@ void PostProgress(AppState* app, int pct, const std::wstring& msg) {
 
 void RunInstallWorker(AppState* app, std::wstring targetDir, bool autoStart, bool createDesktop) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    LogFile log(L"Nemesis-Install.log");
+    LogFile log(L"Mnemosyne-Install.log");
     InstallOutcome out;
     out.finalDir = NormalizeDir(targetDir);
     out.logPath = log.Path();
     out.upgraded = app->existing.found;
 
-    log.Line(L"=== Nemesis 输入法图形安装开始 ===");
+    log.Line(L"=== Mnemosyne 输入法图形安装开始 ===");
     log.Line(L"版本: " + Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING) + L" (" + Utf8ToWide(MNEMOSYNE_BUILD_ID) + L")");
     log.Line(L"目标目录: " + out.finalDir);
     if (app->existing.found) {
@@ -264,16 +264,17 @@ void RunInstallWorker(AppState* app, std::wstring targetDir, bool autoStart, boo
         PostProgress(app, 86, L"正在写入控制面板卸载信息、开始菜单与开机自启…");
         SetAutoStart(out.finalDir, autoStart, &log);
 
-        // 创建开始菜单快捷方式
+        // 创建开始菜单快捷方式（同时清理旧版 Nemesis 快捷方式防止重复）
+        RemoveShortcuts(L"");
         std::wstring startDir = ResolveStartMenuFolder();
         if (!startDir.empty()) {
             SHCreateDirectoryExW(nullptr, startDir.c_str(), nullptr);
-            CreateShortcutW(startDir + L"\\Nemesis 设置中心.lnk",
+            CreateShortcutW(startDir + L"\\Mnemosyne 设置中心.lnk",
                             out.finalDir + L"\\MMfreeSetup.exe", L"/settings", out.finalDir,
-                            out.finalDir + L"\\MMfreeSetup.exe", 0, L"配置 Nemesis 输入法的外观、标点与个人记忆");
-            CreateShortcutW(startDir + L"\\卸载 Nemesis 输入法.lnk",
+                            out.finalDir + L"\\MMfreeSetup.exe", 0, L"配置 Mnemosyne 输入法的外观、标点与个人记忆");
+            CreateShortcutW(startDir + L"\\卸载 Mnemosyne 输入法.lnk",
                             out.finalDir + L"\\Uninstall.exe", L"", out.finalDir,
-                            out.finalDir + L"\\Uninstall.exe", 0, L"从系统安全卸载 Nemesis 输入法");
+                            out.finalDir + L"\\Uninstall.exe", 0, L"从系统安全卸载 Mnemosyne 输入法");
         }
 
         // 处理桌面快捷方式
@@ -281,10 +282,10 @@ void RunInstallWorker(AppState* app, std::wstring targetDir, bool autoStart, boo
         if (createDesktop) {
             std::wstring deskDir = ResolveLoggedInDesktopDir();
             if (!deskDir.empty()) {
-                deskLnkPath = deskDir + L"\\Nemesis 设置中心.lnk";
+                deskLnkPath = deskDir + L"\\Mnemosyne 设置中心.lnk";
                 CreateShortcutW(deskLnkPath,
                                 out.finalDir + L"\\MMfreeSetup.exe", L"/settings", out.finalDir,
-                                out.finalDir + L"\\MMfreeSetup.exe", 0, L"打开 Nemesis 输入法设置中心");
+                                out.finalDir + L"\\MMfreeSetup.exe", 0, L"打开 Mnemosyne 输入法设置中心");
                 log.Line(L"已创建桌面快捷方式：" + deskLnkPath);
             }
         } else if (!app->existing.savedDesktopShortcutPath.empty()) {
@@ -309,17 +310,19 @@ void RunInstallWorker(AppState* app, std::wstring targetDir, bool autoStart, boo
 
         // 关键收尾：以当前登录普通用户权限（Medium IL）立即拉起新版候选窗宿主！
         // 彻底避免装完/覆盖升级后因为旧进程被杀而出现“打字出不来打字框”的现象。
-        PostProgress(app, 97, L"正在启动新版 Nemesis 候选窗服务…");
+        PostProgress(app, 97, L"正在启动新版 Mnemosyne 候选窗服务…");
         bool launched = LaunchUnelevated(out.finalDir + L"\\MMfreeWebUI.exe", L"", out.finalDir, false, false);
         log.Line(std::wstring(L"降权拉起 MMfreeWebUI.exe: ") + (launched ? L"成功" : L"失败"));
 
         PostProgress(app, 100, L"安装完成！");
         out.ok = true;
         // 若由自动更新临时目录拉起，登记重启后自动清理临时安装包，保持 %TEMP% 整洁
-        if (ToLower(selfPath).find(L"\\nemesis-updates\\") != std::wstring::npos) {
+        std::wstring selfLow = ToLower(selfPath);
+        if (selfLow.find(L"\\mnemosyne-updates\\") != std::wstring::npos ||
+            selfLow.find(L"\\nemesis-updates\\") != std::wstring::npos) {
             MoveFileExW(selfPath, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
         }
-        log.Line(L"=== Nemesis 安装成功 ===");
+        log.Line(L"=== Mnemosyne 安装成功 ===");
     }
 
 finish:
@@ -355,42 +358,42 @@ void PaintInstaller(AppState* app, HDC targetDc) {
 
         app->hits.clear();
 
-        // 背景与外边框
-        Gdiplus::SolidBrush bgBr(C(kBg));
-        g.FillRectangle(&bgBr, 0.0f, 0.0f, W, H);
-        Gdiplus::Pen framePen(C(kBorder), 1.0f);
-        g.DrawRectangle(&framePen, 0.5f, 0.5f, W - 1.0f, H - 1.0f);
+        // Helios Obsidian 背景、径向极光与外边框
+        DrawWindowBackdrop(g, W, H);
 
         // 顶栏（可拖拽）
         if (auto* logoBmp = app->logo.Get()) {
             g.DrawImage(logoBmp, Gdiplus::RectF(20.0f, 13.0f, 20.0f, 20.0f));
         }
-        DrawTextBox(g, L"Nemesis 安装程序", 47.0f, 8.0f, 200.0f, 30.0f, 12.5f, kInk, true);
-        DrawTextBox(g, L"v" + Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING), 172.0f, 8.0f, 120.0f, 30.0f, 11.5f, kMuted);
+        DrawTextBox(g, L"Mnemosyne 安装程序", 47.0f, 8.0f, 155.0f, 30.0f, 12.5f, kInk, true);
+        DrawTextBox(g, L"v" + Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING), 204.0f, 8.0f, 130.0f, 30.0f, 11.5f, kMuted);
 
         DrawButton(g, app->hits, s, L"−", W - 82.0f, 9.0f, 32.0f, 28.0f, IdMinimize, app->hoverId, app->pressId, false, false, true, 14.0f);
         bool canClose = !app->installing;
         DrawButton(g, app->hits, s, L"×", W - 44.0f, 9.0f, 32.0f, 28.0f, IdClose, app->hoverId, app->pressId, false, false, canClose, 14.0f);
 
-        Gdiplus::Pen rulePen(C(RGB(224, 231, 221)), 1.0f);
+        Gdiplus::Pen rulePen(C(kRule), 1.0f);
         g.DrawLine(&rulePen, 1.0f, 45.0f, W - 1.0f, 45.0f);
+        DrawAuroraTopEdge(g, W, 2.0f);
 
         if (app->page == PageHome) {
-            // 居中品牌主视觉区
+            // 居中品牌主视觉区（柔光极光光环呼应 D02 赫利孔极光液）
+            DrawGlowOrb(g, W * 0.5f, 96.0f, 66.0f, 139, 92, 246, 72);
+            DrawGlowOrb(g, W * 0.5f + 16.0f, 102.0f, 44.0f, 56, 189, 248, 48);
             if (auto* logoBmp = app->logo.Get()) {
                 g.DrawImage(logoBmp, Gdiplus::RectF((W - 60.0f) * 0.5f, 66.0f, 60.0f, 60.0f));
             }
-            DrawTextBox(g, L"Nemesis 输入法", 32.0f, 134.0f, W - 64.0f, 34.0f, 22.0f, kInk, true, Gdiplus::StringAlignmentCenter);
+            DrawTextBox(g, L"Mnemosyne 输入法", 32.0f, 134.0f, W - 64.0f, 34.0f, 22.0f, kInk, true, Gdiplus::StringAlignmentCenter);
             DrawTextBox(g, L"现代双架构中文拼音输入法 · 支持 32/64 位与 Win11 现代应用", 32.0f, 168.0f, W - 64.0f, 22.0f, 12.0f, kMuted, false, Gdiplus::StringAlignmentCenter);
 
             float y = 202.0f;
             if (app->existing.found) {
                 FillRound(g, 56.0f, y, W - 112.0f, 30.0f, 15.0f, kInfoBg);
-                StrokeRound(g, 56.0f, y, W - 112.0f, 30.0f, 15.0f, RGB(180, 206, 174), 1.0f);
+                StrokeRound(g, 56.0f, y, W - 112.0f, 30.0f, 15.0f, kAccentDn, 1.0f, 130);
                 std::wstring badge = app->existing.isLegacyAppData
                     ? L"检测到旧版安装，将平滑升级并保留全部配置与词库"
                     : L"检测到已安装版本，将直接覆盖升级并保留个人数据";
-                DrawTextBox(g, badge, 66.0f, y, W - 132.0f, 30.0f, 11.5f, kAccent, false, Gdiplus::StringAlignmentCenter);
+                DrawTextBox(g, badge, 66.0f, y, W - 132.0f, 30.0f, 11.5f, kVioletTxt, false, Gdiplus::StringAlignmentCenter);
                 y += 42.0f;
             } else {
                 y += 12.0f;
@@ -406,7 +409,7 @@ void PaintInstaller(AppState* app, HDC targetDc) {
             std::wstring dirLine = L"安装位置：" + app->installDir;
             DrawTextBox(g, dirLine, 34.0f, y, W - 166.0f, 26.0f, 12.0f, kMuted);
             std::wstring toggleTxt = app->customExpanded ? L"收起选项 ▴" : L"自定义选项 ▾";
-            COLORREF toggleClr = (app->hoverId == IdToggleCustom) ? kAccentHov : kAccent;
+            COLORREF toggleClr = (app->hoverId == IdToggleCustom) ? kVioletTxt : kSkyText;
             DrawTextBox(g, toggleTxt, W - 128.0f, y, 96.0f, 26.0f, 12.0f, toggleClr, true, Gdiplus::StringAlignmentFar);
             app->hits.push_back({ ScaleRect(W - 132.0f, y - 2.0f, 104.0f, 30.0f, s), IdToggleCustom });
 
@@ -418,17 +421,17 @@ void PaintInstaller(AppState* app, HDC targetDc) {
 
                 DrawTextBox(g, L"目标安装目录", 44.0f, cardY + 12.0f, 140.0f, 20.0f, 12.0f, kInk, true);
                 DrawTextBox(g, app->spaceInfo, 184.0f, cardY + 12.0f, W - 228.0f, 20.0f, 11.5f,
-                            app->pathValid ? kMuted : kDanger, false, Gdiplus::StringAlignmentFar);
+                            app->pathValid ? kMuted : kDangerHov, false, Gdiplus::StringAlignmentFar);
 
                 // 路径输入框视觉外框（内嵌原生 Win32 EDIT 控件）
                 float boxY = cardY + 36.0f;
-                FillRound(g, 44.0f, boxY, 362.0f, 34.0f, 6.0f, kCard);
-                StrokeRound(g, 44.0f, boxY, 362.0f, 34.0f, 6.0f, app->pathValid ? kBorder : kDanger, 1.2f);
+                FillRound(g, 44.0f, boxY, 362.0f, 34.0f, 7.0f, kInputBg);
+                StrokeRound(g, 44.0f, boxY, 362.0f, 34.0f, 7.0f, app->pathValid ? kBorder : kDanger, 1.2f);
                 DrawButton(g, app->hits, s, L"浏览…", 414.0f, boxY, 82.0f, 34.0f,
                            IdBrowse, app->hoverId, app->pressId, false, false, true, 12.5f);
 
                 if (!app->pathValid && !app->pathError.empty()) {
-                    DrawTextBox(g, app->pathError, 44.0f, boxY + 37.0f, W - 88.0f, 18.0f, 11.0f, kDanger);
+                    DrawTextBox(g, app->pathError, 44.0f, boxY + 37.0f, W - 88.0f, 18.0f, 11.0f, kDangerHov);
                 } else {
                     DrawTextBox(g, L"个人配置、词库与剪贴板历史统一留在 %LOCALAPPDATA%\\MMfreeIME", 44.0f, boxY + 37.0f, W - 88.0f, 18.0f, 11.0f, kMuted);
                 }
@@ -442,7 +445,7 @@ void PaintInstaller(AppState* app, HDC targetDc) {
                 // 复选框 2：创建桌面快捷方式
                 float ck2Y = cardY + 138.0f;
                 DrawCheckbox(g, 44.0f, ck2Y + 2.0f, 16.0f, app->createDesktopLnk, app->hoverId == IdCheckDesktop);
-                DrawTextBox(g, L"在桌面创建「Nemesis 设置中心」快捷方式", 68.0f, ck2Y, W - 112.0f, 22.0f, 12.0f, kInk);
+                DrawTextBox(g, L"在桌面创建「Mnemosyne 设置中心」快捷方式", 68.0f, ck2Y, W - 112.0f, 22.0f, 12.0f, kInk);
                 app->hits.push_back({ ScaleRect(40.0f, ck2Y - 2.0f, W - 80.0f, 26.0f, s), IdCheckDesktop });
 
                 // 说明底注
@@ -457,18 +460,18 @@ void PaintInstaller(AppState* app, HDC targetDc) {
             if (auto* logoBmp = app->logo.Get()) {
                 g.DrawImage(logoBmp, Gdiplus::RectF((W - 52.0f) * 0.5f, 74.0f, 52.0f, 52.0f));
             }
-            DrawTextBox(g, app->existing.found ? L"正在升级 Nemesis 输入法…" : L"正在安装 Nemesis 输入法…",
+            DrawTextBox(g, app->existing.found ? L"正在升级 Mnemosyne 输入法…" : L"正在安装 Mnemosyne 输入法…",
                         36.0f, 138.0f, W - 72.0f, 30.0f, 19.0f, kInk, true, Gdiplus::StringAlignmentCenter);
 
-            // 进度条轨道与高亮填充
+            // 进度条轨道与极光渐变填充
             float barX = 48.0f, barY = 196.0f, barW = W - 96.0f, barH = 12.0f;
-            FillRound(g, barX, barY, barW, barH, 6.0f, kSoft);
+            FillRound(g, barX, barY, barW, barH, 6.0f, kTrack);
             float fillW = barW * (std::max)(0, (std::min)(100, snap.percent)) / 100.0f;
             if (fillW > 2.0f) {
-                FillRound(g, barX, barY, (std::max)(12.0f, fillW), barH, 6.0f, kAccent);
+                FillRoundHelios(g, barX, barY, (std::max)(12.0f, fillW), barH, 6.0f, 1.0f);
             }
             DrawTextBox(g, snap.status, barX, barY + 22.0f, barW - 56.0f, 22.0f, 12.0f, kInk);
-            DrawTextBox(g, std::to_wstring(snap.percent) + L"%", barX + barW - 52.0f, barY + 22.0f, 52.0f, 22.0f, 12.0f, kAccent, true, Gdiplus::StringAlignmentFar);
+            DrawTextBox(g, std::to_wstring(snap.percent) + L"%", barX + barW - 52.0f, barY + 22.0f, 52.0f, 22.0f, 12.0f, kSkyText, true, Gdiplus::StringAlignmentFar);
 
             DrawTextBox(g, L"目标位置：" + app->installDir, barX, 266.0f, barW, 22.0f, 11.5f, kMuted);
             DrawTextBox(g, L"安装过程不会关闭您正在使用的软件，请稍候片刻…", barX, 294.0f, barW, 22.0f, 11.5f, kMuted);
@@ -493,11 +496,11 @@ void PaintInstaller(AppState* app, HDC targetDc) {
                 DrawButton(g, app->hits, s, L"关闭", W - 156.0f, H - 64.0f, 120.0f, 38.0f, IdClose, app->hoverId, app->pressId, true);
             } else {
                 float y = 66.0f;
-                // 绿色对勾完成徽章
-                FillRound(g, (W - 48.0f) * 0.5f, y, 48.0f, 48.0f, 24.0f, kInfoBg);
-                StrokeRound(g, (W - 48.0f) * 0.5f, y, 48.0f, 48.0f, 24.0f, RGB(175, 204, 168), 1.2f);
+                // 双泉极光完成徽章
+                DrawGlowOrb(g, W * 0.5f, y + 24.0f, 44.0f, 139, 92, 246, 70);
+                FillRoundHelios(g, (W - 48.0f) * 0.5f, y, 48.0f, 48.0f, 24.0f, 1.0f);
                 {
-                    Gdiplus::Pen ck(C(kAccent), 3.0f);
+                    Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 3.0f);
                     ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
                     ck.SetLineJoin(Gdiplus::LineJoinRound);
                     float cx = W * 0.5f;
@@ -505,7 +508,7 @@ void PaintInstaller(AppState* app, HDC targetDc) {
                     g.DrawLine(&ck, cx - 3.0f, y + 32.0f, cx + 11.0f, y + 17.0f);
                 }
                 y += 58.0f;
-                DrawTextBox(g, out.upgraded ? L"Nemesis 输入法升级完成" : L"Nemesis 输入法安装完成",
+                DrawTextBox(g, out.upgraded ? L"Mnemosyne 输入法升级完成" : L"Mnemosyne 输入法安装完成",
                             32.0f, y, W - 64.0f, 30.0f, 19.0f, kInk, true, Gdiplus::StringAlignmentCenter);
                 y += 38.0f;
 
@@ -525,7 +528,7 @@ void PaintInstaller(AppState* app, HDC targetDc) {
                 StrokeRound(g, 32.0f, y, W - 64.0f, cardH, 10.0f, kBorder, 1.0f);
                 DrawTextBox(g, L"安装位置：" + out.finalDir, 48.0f, y + 12.0f, W - 96.0f, 22.0f, 12.0f, kInk);
                 DrawTextBox(g, L"切换输入法：Win + 空格   ·   中英切换：Shift   ·   剪贴板：Ctrl + Shift + V", 48.0f, y + 40.0f, W - 96.0f, 22.0f, 12.0f, kMuted);
-                DrawTextBox(g, L"新版候选窗已在后台就绪，右下角任务栏可点击 中 / 英 图标切换模式。", 48.0f, y + 66.0f, W - 96.0f, 22.0f, 11.5f, kAccent);
+                DrawTextBox(g, L"新版候选窗已在后台就绪，右下角任务栏可点击 中 / 英 图标切换模式。", 48.0f, y + 66.0f, W - 96.0f, 22.0f, 11.5f, kSkyText);
                 if (out.needsAppRestart) {
                     DrawTextBox(g, L"提示：部分已打开的应用仍加载着旧组件，重启对应应用后即可切换至新版。", 48.0f, y + 92.0f, W - 96.0f, 22.0f, 11.5f, kWarnInk);
                 }
@@ -533,7 +536,7 @@ void PaintInstaller(AppState* app, HDC targetDc) {
 
                 // 复选框：立即打开设置中心
                 DrawCheckbox(g, 36.0f, y + 3.0f, 16.0f, app->openSettingsAfter, app->hoverId == IdCheckOpenSettings);
-                DrawTextBox(g, L"立即打开 Nemesis 设置中心（自定义皮肤、字号与个人词库）", 60.0f, y, W - 100.0f, 22.0f, 12.5f, kInk);
+                DrawTextBox(g, L"立即打开 Mnemosyne 设置中心（自定义皮肤、字号与个人词库）", 60.0f, y, W - 100.0f, 22.0f, 12.5f, kInk);
                 app->hits.push_back({ ScaleRect(32.0f, y - 2.0f, W - 64.0f, 26.0f, s), IdCheckOpenSettings });
 
                 DrawButton(g, app->hits, s, app->autoCloseSec > 0 ? (L"立即完成 (" + std::to_wstring(app->autoCloseSec) + L"s)") : L"完成",
@@ -628,9 +631,8 @@ LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     AppState* app = g_app;
     switch (msg) {
     case WM_CREATE: {
-        DWORD corner = 2; // DWMWCP_ROUND
-        DwmSetWindowAttribute(hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &corner, sizeof(corner));
-        app->editBgBrush = CreateSolidBrush(kCard);
+        ApplyDarkWindowFrame(hwnd);
+        app->editBgBrush = CreateSolidBrush(kInputBg);
         app->editPath = CreateWindowExW(0, L"EDIT", app->installDir.c_str(),
                                         WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
                                         0, 0, 10, 10, hwnd,
@@ -641,7 +643,7 @@ LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLOREDIT: {
         HDC hdc = reinterpret_cast<HDC>(wp);
         SetTextColor(hdc, kInk);
-        SetBkColor(hdc, kCard);
+        SetBkColor(hdc, kInputBg);
         return reinterpret_cast<LRESULT>(app->editBgBrush);
     }
     case WM_COMMAND: {
@@ -870,7 +872,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         app.createDesktopLnk = app.existing.savedDesktopShortcut;
     } else {
         // 纯视觉验收预览模式：绝不读取或修改真实系统状态
-        app.installDir = L"D:\\Software\\NemesisIME";
+        app.installDir = L"D:\\Software\\MnemosyneIME";
         app.existing.found = (previewState == L"home");
         app.existing.isLegacyAppData = false;
         if (previewState == L"custom") {
@@ -885,7 +887,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             app.page = PageFinish;
             app.outcome.ok = true;
             app.outcome.upgraded = false;
-            app.outcome.finalDir = L"D:\\Software\\NemesisIME";
+            app.outcome.finalDir = L"D:\\Software\\MnemosyneIME";
             app.outcome.missingWebView2 = (previewState == L"finish-nowv2");
             app.outcome.needsAppRestart = false;
         }
@@ -902,7 +904,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"NemesisSetupWizardClass";
     RegisterClassExW(&wc);
 
-    app.hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Nemesis 输入法安装程序",
+    app.hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Mnemosyne 输入法安装程序",
                                WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
                                CW_USEDEFAULT, CW_USEDEFAULT, 540, 380,
                                nullptr, nullptr, hInst, nullptr);

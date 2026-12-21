@@ -111,9 +111,9 @@ inline std::wstring DefaultProgramFilesDir() {
         n = GetEnvironmentVariableW(L"ProgramFiles", buf, MAX_PATH);
     }
     if (n > 0 && n < MAX_PATH) {
-        return NormalizeDir(std::wstring(buf, n)) + L"\\NemesisIME";
+        return NormalizeDir(std::wstring(buf, n)) + L"\\MnemosyneIME";
     }
-    return L"C:\\Program Files\\NemesisIME";
+    return L"C:\\Program Files\\MnemosyneIME";
 }
 
 inline std::wstring GetSystemRootDir() {
@@ -292,11 +292,11 @@ inline std::wstring AppendSubdirIfNeeded(const std::wstring& chosen) {
     if (dir.empty()) return DefaultProgramFilesDir();
     size_t slash = dir.find_last_of(L'\\');
     std::wstring leaf = (slash != std::wstring::npos && slash + 1 < dir.size()) ? ToLower(dir.substr(slash + 1)) : L"";
-    if (leaf.find(L"nemesis") != std::wstring::npos || leaf.find(L"mmfree") != std::wstring::npos) {
+    if (leaf.find(L"mnemosyne") != std::wstring::npos || leaf.find(L"nemesis") != std::wstring::npos || leaf.find(L"mmfree") != std::wstring::npos) {
         return dir;
     }
-    if (!dir.empty() && dir.back() == L'\\') return dir + L"NemesisIME";
-    return dir + L"\\NemesisIME";
+    if (!dir.empty() && dir.back() == L'\\') return dir + L"MnemosyneIME";
+    return dir + L"\\MnemosyneIME";
 }
 
 inline bool QueryDiskFreeBytes(const std::wstring& dir, std::uint64_t& outFreeBytes) {
@@ -326,11 +326,11 @@ inline bool ValidateInstallDir(const std::wstring& rawPath, std::wstring& outRea
     outReason.clear();
     std::wstring p = NormalizeDir(rawPath);
     if (p.size() < 4) {
-        outReason = L"请输入有效的完整安装目录（例如 D:\\Software\\NemesisIME）。";
+        outReason = L"请输入有效的完整安装目录（例如 D:\\Software\\MnemosyneIME）。";
         return false;
     }
     if (!iswalpha(p[0]) || p[1] != L':' || p[2] != L'\\') {
-        outReason = L"安装路径必须包含盘符与子文件夹（例如 C:\\Program Files\\NemesisIME）。";
+        outReason = L"安装路径必须包含盘符与子文件夹（例如 C:\\Program Files\\MnemosyneIME）。";
         return false;
     }
     if (p.size() > 200) {
@@ -360,7 +360,7 @@ inline bool ValidateInstallDir(const std::wstring& rawPath, std::wstring& outRea
         wchar_t buf[MAX_PATH] = { 0 };
         DWORD n = GetEnvironmentVariableW(env, buf, MAX_PATH);
         if (n > 0 && n < MAX_PATH && SameDir(p, std::wstring(buf, n))) {
-            outReason = L"请选择具体的产品子目录（例如在所选目录下附加 \\NemesisIME）。";
+            outReason = L"请选择具体的产品子目录（例如在所选目录下附加 \\MnemosyneIME）。";
             return false;
         }
     }
@@ -388,7 +388,7 @@ inline bool BrowseFolderModern(HWND owner, const std::wstring& initialDir, std::
     DWORD opts = 0;
     dlg->GetOptions(&opts);
     dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
-    dlg->SetTitle(L"选择 Nemesis 输入法安装目录");
+    dlg->SetTitle(L"选择 Mnemosyne 输入法安装目录");
 
     std::wstring start = NormalizeDir(initialDir);
     while (!start.empty() && GetFileAttributesW(start.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -592,7 +592,7 @@ inline std::wstring ResolveLoggedInLocalAppDataDir() {
 inline std::wstring ResolveStartMenuFolder() {
     PWSTR p = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_CommonPrograms, 0, nullptr, &p)) && p) {
-        std::wstring dir = NormalizeDir(p) + L"\\Nemesis 输入法";
+        std::wstring dir = NormalizeDir(p) + L"\\Mnemosyne 输入法";
         CoTaskMemFree(p);
         return dir;
     }
@@ -669,7 +669,7 @@ inline bool WriteInstalledMarker(const std::wstring& dir) {
     HANDLE h = CreateFileW(marker.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
-    std::string body = std::string("Nemesis ") + MNEMOSYNE_FILE_VERSION_STRING + " (" + MNEMOSYNE_BUILD_ID + ")\r\n";
+    std::string body = std::string("Mnemosyne ") + MNEMOSYNE_FILE_VERSION_STRING + " (" + MNEMOSYNE_BUILD_ID + ")\r\n";
     DWORD w = 0;
     WriteFile(h, body.data(), static_cast<DWORD>(body.size()), &w, nullptr);
     CloseHandle(h);
@@ -809,9 +809,9 @@ inline void SetAutoStart(const std::wstring& installDir, bool enabled, LogFile* 
 inline void WriteUninstallRegistry(const std::wstring& installDir, DWORD estimatedKB,
                                    bool autoStart, const std::wstring& desktopShortcutPath) {
     std::wstring dir = NormalizeDir(installDir);
-    WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"DisplayName", L"Nemesis 输入法");
+    WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"DisplayName", L"Mnemosyne 输入法");
     WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"DisplayVersion", Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING));
-    WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"Publisher", L"Nemesis");
+    WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"Publisher", L"Mnemosyne");
     WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"DisplayIcon", dir + L"\\MMfreeSetup.exe,0");
     WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"InstallLocation", dir);
     WriteRegString(HKEY_LOCAL_MACHINE, kUninstallRegPath, L"UninstallString", L"\"" + dir + L"\\Uninstall.exe\"");
@@ -871,15 +871,27 @@ inline void CleanupProgramFiles(const std::wstring& dir, bool removeEmptyDir, bo
 inline void RemoveShortcuts(const std::wstring& savedDesktopLnk) {
     std::wstring startDir = ResolveStartMenuFolder();
     if (!startDir.empty()) {
+        DeleteFileW((startDir + L"\\Mnemosyne 设置中心.lnk").c_str());
+        DeleteFileW((startDir + L"\\卸载 Mnemosyne 输入法.lnk").c_str());
         DeleteFileW((startDir + L"\\Nemesis 设置中心.lnk").c_str());
         DeleteFileW((startDir + L"\\卸载 Nemesis 输入法.lnk").c_str());
         RemoveDirectoryW(startDir.c_str());
+    }
+    // 兼容清理旧版 Nemesis 开始菜单目录
+    PWSTR p = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_CommonPrograms, 0, nullptr, &p)) && p) {
+        std::wstring oldDir = NormalizeDir(p) + L"\\Nemesis 输入法";
+        CoTaskMemFree(p);
+        DeleteFileW((oldDir + L"\\Nemesis 设置中心.lnk").c_str());
+        DeleteFileW((oldDir + L"\\卸载 Nemesis 输入法.lnk").c_str());
+        RemoveDirectoryW(oldDir.c_str());
     }
     if (!savedDesktopLnk.empty()) {
         DeleteFileW(savedDesktopLnk.c_str());
     }
     std::wstring curDesk = ResolveLoggedInDesktopDir();
     if (!curDesk.empty()) {
+        DeleteFileW((curDesk + L"\\Mnemosyne 设置中心.lnk").c_str());
         DeleteFileW((curDesk + L"\\Nemesis 设置中心.lnk").c_str());
     }
 }

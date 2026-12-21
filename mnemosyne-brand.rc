@@ -16,7 +16,7 @@ BEGIN
  BEGIN
   BLOCK "040904b0"
   BEGIN
-   VALUE "ProductName", "Nemesis\0"
+   VALUE "ProductName", "Mnemosyne\0"
    VALUE "FileVersion", MNEMOSYNE_FILE_VERSION_STRING "\0"
    VALUE "ProductVersion", MNEMOSYNE_VERSION "\0"
    VALUE "PrivateBuild", MNEMOSYNE_BUILD_ID "\0"

@@ -101,19 +101,19 @@ void PostProg(UninstApp* app, int pct, const std::wstring& msg) {
 UninstallResult ExecuteUninstallCore(const std::wstring& installDir, const std::wstring& savedDeskLnk,
                                      const std::wstring& userDataDir, bool purgeUserData, UninstApp* uiApp) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    LogFile log(L"Nemesis-Uninstall.log");
+    LogFile log(L"Mnemosyne-Uninstall.log");
     UninstallResult res;
     res.removedDir = NormalizeDir(installDir);
     res.userDataDir = userDataDir;
     res.purgedUserData = purgeUserData;
 
-    log.Line(L"=== Nemesis 输入法卸载开始 ===");
+    log.Line(L"=== Mnemosyne 输入法卸载开始 ===");
     log.Line(L"目标目录: " + res.removedDir);
 
     PostProg(uiApp, 15, L"正在停止候选窗与设置中心进程…");
     StopOwnProcesses(&log);
 
-    PostProg(uiApp, 30, L"正在从系统输入法列表移除 Nemesis…");
+    PostProg(uiApp, 30, L"正在从系统输入法列表移除 Mnemosyne…");
     UpdateUserLanguageList(false, &log);
 
     PostProg(uiApp, 45, L"正在停用语言档案…");
@@ -147,7 +147,7 @@ UninstallResult ExecuteUninstallCore(const std::wstring& installDir, const std::
 
     PostProg(uiApp, 100, L"卸载完成。");
     res.ok = true;
-    log.Line(L"=== Nemesis 输入法卸载完成 ===");
+    log.Line(L"=== Mnemosyne 输入法卸载完成 ===");
     CoUninitialize();
     return res;
 }
@@ -176,26 +176,24 @@ void PaintUninstaller(UninstApp* app, HDC targetDc) {
 
         app->hits.clear();
 
-        Gdiplus::SolidBrush bgBr(C(kBg));
-        g.FillRectangle(&bgBr, 0.0f, 0.0f, W, H);
-        Gdiplus::Pen framePen(C(kBorder), 1.0f);
-        g.DrawRectangle(&framePen, 0.5f, 0.5f, W - 1.0f, H - 1.0f);
+        DrawWindowBackdrop(g, W, H);
 
         if (auto* logoBmp = app->logo.Get()) {
             g.DrawImage(logoBmp, Gdiplus::RectF(20.0f, 13.0f, 20.0f, 20.0f));
         }
-        DrawTextBox(g, L"卸载 Nemesis 输入法", 47.0f, 8.0f, 240.0f, 30.0f, 12.5f, kInk, true);
+        DrawTextBox(g, L"卸载 Mnemosyne 输入法", 47.0f, 8.0f, 240.0f, 30.0f, 12.5f, kInk, true);
 
         DrawButton(g, app->hits, s, L"−", W - 82.0f, 9.0f, 32.0f, 28.0f, IdMinimize, app->hoverId, app->pressId, false, false, true, 14.0f);
         DrawButton(g, app->hits, s, L"×", W - 44.0f, 9.0f, 32.0f, 28.0f, IdClose, app->hoverId, app->pressId, false, false, !app->running, 14.0f);
-        Gdiplus::Pen rulePen(C(RGB(224, 231, 221)), 1.0f);
+        Gdiplus::Pen rulePen(C(kRule), 1.0f);
         g.DrawLine(&rulePen, 1.0f, 45.0f, W - 1.0f, 45.0f);
+        DrawAuroraTopEdge(g, W, 2.0f);
 
         if (app->page == PageConfirm) {
             if (auto* logoBmp = app->logo.Get()) {
                 g.DrawImage(logoBmp, Gdiplus::RectF(32.0f, 68.0f, 48.0f, 48.0f));
             }
-            DrawTextBox(g, L"确定要卸载 Nemesis 输入法吗？", 94.0f, 68.0f, W - 126.0f, 28.0f, 17.5f, kInk, true);
+            DrawTextBox(g, L"确定要卸载 Mnemosyne 输入法吗？", 94.0f, 68.0f, W - 126.0f, 28.0f, 17.5f, kInk, true);
             std::wstring sub = L"版本 " + (app->versionStr.empty() ? Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING) : app->versionStr);
             DrawTextBox(g, sub, 94.0f, 98.0f, W - 126.0f, 20.0f, 12.0f, kMuted);
 
@@ -203,11 +201,11 @@ void PaintUninstaller(UninstApp* app, HDC targetDc) {
             StrokeRound(g, 32.0f, 136.0f, W - 64.0f, 108.0f, 10.0f, kBorder, 1.0f);
             DrawTextBox(g, L"将移除安装目录：" + app->installDir, 46.0f, 148.0f, W - 92.0f, 22.0f, 12.0f, kInk);
             DrawTextBox(g, L"同时清理系统输入法列表、32/64 位注册项、快捷方式与开机自启。", 46.0f, 176.0f, W - 92.0f, 22.0f, 12.0f, kMuted);
-            DrawTextBox(g, L"您的个人配置、学习词库与剪贴板历史默认保留，不会丢失。", 46.0f, 204.0f, W - 92.0f, 22.0f, 12.0f, kAccent);
+            DrawTextBox(g, L"您的个人配置、学习词库与剪贴板历史默认保留，不会丢失。", 46.0f, 204.0f, W - 92.0f, 22.0f, 12.0f, kSkyText);
 
             float ckY = 266.0f;
             DrawCheckbox(g, 36.0f, ckY + 3.0f, 16.0f, app->purgeUserData, app->hoverId == IdCheckPurge);
-            DrawTextBox(g, L"同时清除个人配置、学习词库与剪贴板历史（不可恢复）", 60.0f, ckY, W - 96.0f, 22.0f, 12.5f, app->purgeUserData ? kDanger : kInk);
+            DrawTextBox(g, L"同时清除个人配置、学习词库与剪贴板历史（不可恢复）", 60.0f, ckY, W - 96.0f, 22.0f, 12.5f, app->purgeUserData ? kDangerHov : kInk);
             app->hits.push_back({ ScaleRect(32.0f, ckY - 2.0f, W - 64.0f, 26.0f, s), IdCheckPurge });
 
             DrawButton(g, app->hits, s, L"取消", W - 266.0f, H - 62.0f, 104.0f, 38.0f, IdCancel, app->hoverId, app->pressId);
@@ -220,28 +218,28 @@ void PaintUninstaller(UninstApp* app, HDC targetDc) {
                 pct = app->percent;
                 st = app->status;
             }
-            DrawTextBox(g, L"正在卸载 Nemesis 输入法…", 36.0f, 92.0f, W - 72.0f, 30.0f, 18.0f, kInk, true, Gdiplus::StringAlignmentCenter);
+            DrawTextBox(g, L"正在卸载 Mnemosyne 输入法…", 36.0f, 92.0f, W - 72.0f, 30.0f, 18.0f, kInk, true, Gdiplus::StringAlignmentCenter);
             float barX = 44.0f, barY = 158.0f, barW = W - 88.0f, barH = 12.0f;
-            FillRound(g, barX, barY, barW, barH, 6.0f, kSoft);
+            FillRound(g, barX, barY, barW, barH, 6.0f, kTrack);
             float fillW = barW * (std::max)(0, (std::min)(100, pct)) / 100.0f;
-            if (fillW > 2.0f) FillRound(g, barX, barY, (std::max)(12.0f, fillW), barH, 6.0f, kAccent);
+            if (fillW > 2.0f) FillRoundHelios(g, barX, barY, (std::max)(12.0f, fillW), barH, 6.0f, 1.0f);
             DrawTextBox(g, st, barX, barY + 22.0f, barW - 52.0f, 22.0f, 12.0f, kInk);
-            DrawTextBox(g, std::to_wstring(pct) + L"%", barX + barW - 48.0f, barY + 22.0f, 48.0f, 22.0f, 12.0f, kAccent, true, Gdiplus::StringAlignmentFar);
+            DrawTextBox(g, std::to_wstring(pct) + L"%", barX + barW - 48.0f, barY + 22.0f, 48.0f, 22.0f, 12.0f, kSkyText, true, Gdiplus::StringAlignmentFar);
             DrawTextBox(g, L"卸载过程不会强制关闭您的工作软件，请稍候…", barX, 232.0f, barW, 22.0f, 11.5f, kMuted);
         } else {
             UninstallResult res;
             { std::lock_guard<std::mutex> lk(app->mu); res = app->result; }
-            FillRound(g, (W - 48.0f) * 0.5f, 70.0f, 48.0f, 48.0f, 24.0f, kInfoBg);
-            StrokeRound(g, (W - 48.0f) * 0.5f, 70.0f, 48.0f, 48.0f, 24.0f, RGB(175, 204, 168), 1.2f);
+            DrawGlowOrb(g, W * 0.5f, 94.0f, 42.0f, 139, 92, 246, 70);
+            FillRoundHelios(g, (W - 48.0f) * 0.5f, 70.0f, 48.0f, 48.0f, 24.0f, 1.0f);
             {
-                Gdiplus::Pen ck(C(kAccent), 3.0f);
+                Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 3.0f);
                 ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
                 ck.SetLineJoin(Gdiplus::LineJoinRound);
                 float cx = W * 0.5f;
                 g.DrawLine(&ck, cx - 10.0f, 95.0f, cx - 3.0f, 102.0f);
                 g.DrawLine(&ck, cx - 3.0f, 102.0f, cx + 11.0f, 87.0f);
             }
-            DrawTextBox(g, L"Nemesis 输入法已卸载完成", 32.0f, 130.0f, W - 64.0f, 30.0f, 18.5f, kInk, true, Gdiplus::StringAlignmentCenter);
+            DrawTextBox(g, L"Mnemosyne 输入法已卸载完成", 32.0f, 130.0f, W - 64.0f, 30.0f, 18.5f, kInk, true, Gdiplus::StringAlignmentCenter);
             FillRound(g, 32.0f, 174.0f, W - 64.0f, 96.0f, 10.0f, kCard);
             StrokeRound(g, 32.0f, 174.0f, W - 64.0f, 96.0f, 10.0f, kBorder, 1.0f);
             DrawTextBox(g, res.purgedUserData ? L"个人配置、学习词库与剪贴板历史已一并清除。" : L"个人配置与学习词库已保留在 %LOCALAPPDATA%\\MMfreeIME。",
@@ -264,8 +262,7 @@ LRESULT CALLBACK UninstWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     UninstApp* app = g_uapp;
     switch (msg) {
     case WM_CREATE: {
-        DWORD corner = 2;
-        DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+        ApplyDarkWindowFrame(hwnd);
         return 0;
     }
     case WM_NCHITTEST: {
@@ -435,7 +432,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         app.userDataDir = userDataDir;
         app.purgeUserData = purge;
     } else {
-        app.installDir = L"D:\\Software\\NemesisIME";
+        app.installDir = L"D:\\Software\\MnemosyneIME";
         app.versionStr = Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING);
         if (previewState == L"finish") {
             app.page = PageFinish;
@@ -455,7 +452,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"NemesisUninstallerClass";
     RegisterClassExW(&wc);
 
-    app.hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"卸载 Nemesis 输入法",
+    app.hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"卸载 Mnemosyne 输入法",
                                WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
                                CW_USEDEFAULT, CW_USEDEFAULT, 500, 388,
                                nullptr, nullptr, hInst, nullptr);

@@ -37,8 +37,8 @@ extern const CLSID CLSID_TextService =
 extern const GUID GUID_TEXTSERVICE_PROFILE =
 { 0x9F28DB9E, 0x83AB, 0x4B36, { 0x86, 0xC5, 0x89, 0xCC, 0x5C, 0x01, 0xF5, 0x8E } };
 
-extern const WCHAR TIP_DESCRIPTION[] = L"Nemesis input method";
-extern const WCHAR TIP_PROFILE_DESC[] = L"Nemesis \u8f93\u5165\u6cd5";
+extern const WCHAR TIP_DESCRIPTION[] = L"Mnemosyne input method";
+extern const WCHAR TIP_PROFILE_DESC[] = L"Mnemosyne \u8f93\u5165\u6cd5";
 
 // 每页候选数见 py::kCandPerPage（候选窗与 TIP 共用同一常量，避免两处漂移）
 // 对齐微软拼音：总候选容量扩充至 15 页（最多 105+ 项），源源不断支持翻多页挑字
@@ -193,7 +193,7 @@ struct TipCfg {
     bool keylog = false;
     int candPerPage = 7;
     int theme = 0;
-    int style = 0; // 0=Fluent, 1=Linear, 2=LiquidGlass, 3=NeoBrutalism, 4=Neumorphism, 5=RetroCRT, 6=Muji
+    int style = 35; // 默认：35=赫利孔极光液 (Helios Ether / ds-ether)
     int anim = 1;  // 0=off, 1=on (默认开)
     int animPreset = 0; // 0=灵动水润(默认), 1=机械触感, 2=未来赛博, 3=禅意气泡
     int fontSize = 14; // Compact logical pixels; Windows monitor DPI is applied once.
@@ -387,7 +387,7 @@ static TipCfg IniLoad(const std::wstring& dllDir)
         }
         else if (key == "style") {
             int v = std::atoi(val.c_str());
-            if (v >= 0 && v <= 34) cfg.style = v;
+            if (v >= 0 && v <= 35) cfg.style = v;
         }
         else if (key == "anim") {
             cfg.anim = (std::atoi(val.c_str()) != 0) ? 1 : 0;

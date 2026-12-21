@@ -17,7 +17,7 @@ try {
 finally { Pop-Location }
 
 $release = Join-Path $root 'artifacts\release'
-$output = Join-Path $release 'Nemesis-Setup.exe'
+$output = Join-Path $release 'Mnemosyne-Setup.exe'
 $stub = Join-Path $release 'installer-stub.exe'
 $uninstaller = Join-Path $release 'Uninstall.exe'
 $payload = @('tip_x64.dll','tip_x86.dll','MMfreeSetup.exe','MMfreeWebUI.exe','cand_web.html','tip_lex.dat','tip_lex_ref10k.tsv','tip_enable.exe','Uninstall.exe','setup.ps1')
@@ -80,7 +80,7 @@ try {
 finally { $stream.Dispose() }
 
 $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
-$record = [ordered]@{name='Nemesis-Setup.exe';version=$releaseVersion;build=$releaseBuild;fileVersion=$releaseFileVersion;created=(Get-Date -Format 'yyyy-MM-dd HH:mm:ss');bytes=(Get-Item $output).Length;sha256=$hash;includes=$payload}
-[IO.File]::WriteAllText((Join-Path $release 'Nemesis-Setup.json'), ($record | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+$record = [ordered]@{name='Mnemosyne-Setup.exe';version=$releaseVersion;build=$releaseBuild;fileVersion=$releaseFileVersion;created=(Get-Date -Format 'yyyy-MM-dd HH:mm:ss');bytes=(Get-Item $output).Length;sha256=$hash;includes=$payload}
+[IO.File]::WriteAllText((Join-Path $release 'Mnemosyne-Setup.json'), ($record | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
 Write-Output "Installer: $output"
 Write-Output "SHA256: $hash"

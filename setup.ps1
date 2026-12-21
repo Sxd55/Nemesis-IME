@@ -537,9 +537,9 @@ if (($AutostartOn -or $CscAutostart -or $PolishAutostart) -and -not $Install) {
 }
 
 if ($Install) {
-    $installLog = Join-Path $env:TEMP 'Nemesis-Install.log'
+    $installLog = Join-Path $env:TEMP 'Mnemosyne-Install.log'
     try { Start-Transcript -Path $installLog -Force | Out-Null } catch {}
-    Write-Host '=== Nemesis 输入法 安装 ==='
+    Write-Host '=== Mnemosyne 输入法 安装 ==='
     Step 1 ("目标安装目录 " + $dst + "（用户数据目录 " + $dataDir + "）")
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
@@ -666,7 +666,7 @@ if ($Install) {
         Write-Host '           客户机若未安装 WebView2 Runtime，切换输入法后无法弹出候选窗。'
         Write-Host '           请安装微软官方 Evergreen WebView2 Runtime 后重新切换输入法。'
     }
-    Step 7 '完成。请测试：记事本/浏览器 -> Win+空格 切到 Nemesis -> 右下角出现 中/英 图标并输入拼音出候选'
+    Step 7 '完成。请测试：记事本/浏览器 -> Win+空格 切到 Mnemosyne -> 右下角出现 中/英 图标并输入拼音出候选'
     Write-Host '    首次使用引导（三步上手 + 授权说明）：powershell -ExecutionPolicy Bypass -File setup.ps1 -FirstRun'
     ResidueReport
     try { Stop-Transcript | Out-Null } catch {}
@@ -697,7 +697,7 @@ if ($UninstallPolish) {
 }
 
 if ($PostInstall) {
-    Write-Host '=== Nemesis 安装器侧动作（-PostInstall：不复制文件，只配置权限/注册/启用/加列表） ==='
+    Write-Host '=== Mnemosyne 安装器侧动作（-PostInstall：不复制文件，只配置权限/注册/启用/加列表） ==='
     [void](Grant-InstallDirAcl $dst)
     Step 4 '注册 32 位与 64 位 CLSID / CTF（安装器已提升权限；此处不会再弹 UAC）'
     $regsvr32 = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'

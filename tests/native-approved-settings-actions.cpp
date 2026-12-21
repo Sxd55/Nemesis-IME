@@ -24,6 +24,9 @@ int wmain(){
     }
     for(int i=0;i<4;++i){g_scrollY=500;assert(HandleApprovedAction(nullptr,mnsettings::NavAppearance+i));assert(g_settingsView.section==i&&g_scrollY==0);}
     for(int id:mnsettings::kPresetIds){assert(HandleApprovedAction(nullptr,mnsettings::PresetBase+id));assert(g_cfg.style==id);}
+    {std::ifstream input(g_iniPath);std::string saved((std::istreambuf_iterator<char>(input)),{});assert(saved.find("style=34")!=std::string::npos);}
+    assert(HandleApprovedAction(nullptr,mnsettings::PresetBase+35)&&g_cfg.style==35);
+    {std::ifstream input(g_iniPath);std::string saved((std::istreambuf_iterator<char>(input)),{});assert(saved.find("style=35")!=std::string::npos);}
     const auto valid=g_cfg.style;assert(HandleApprovedAction(nullptr,mnsettings::PresetBase+12));assert(g_cfg.style==valid);
     for(int i=0;i<100;++i)HandleApprovedAction(nullptr,mnsettings::FontPlus);assert(g_cfg.fontSize==36);
     for(int i=0;i<100;++i)HandleApprovedAction(nullptr,mnsettings::FontMinus);assert(g_cfg.fontSize==14);

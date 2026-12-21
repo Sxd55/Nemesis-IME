@@ -34,7 +34,7 @@ using namespace Microsoft::WRL;
 #pragma comment(lib, "webview2_sdk/build/native/x64/WebView2LoaderStatic.lib")
 
 static const wchar_t* kWndClass = L"MMfreeWebUICandClass";
-static const wchar_t* kWndTitle = L"Nemesis 候选窗";
+static const wchar_t* kWndTitle = L"Mnemosyne 候选窗";
 
 static void LogBoot(const char* fmt, ...) {
     static wchar_t logPath[MAX_PATH] = { 0 };
@@ -289,7 +289,7 @@ static std::wstring ApplySavedPresetScript() {
     const int font=ReadCurrentConfigInt("font_size",14);
     const std::wstring fontScript=L"window.__lastState.fontSize="+std::to_wstring(font>=14&&font<=36?font:14)+L";";
     const int id=ReadCurrentConfigInt("style",-1);
-    switch(id){case 8:case 10:case 11:case 17:case 18:case 19:case 25:case 26:case 27:case 28:case 29:case 30:case 31:case 32:case 33:case 34:
+    switch(id){case 35:case 8:case 10:case 11:case 17:case 18:case 19:case 25:case 26:case 27:case 28:case 29:case 30:case 31:case 32:case 33:case 34:
         return fontScript+L"window.__lastState.style="+std::to_wstring(id)+L";";
     default:return fontScript;}
 }

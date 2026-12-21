@@ -1,0 +1,67 @@
+/* 2026-12-21 用户审定默认皮肤（ID 35 · 赫利孔极光液 / Helios Ether / ds-ether）
+   呼应「双泉 · 旋流双滴 × 赫利孔极光」(#6366F1→#8B5CF6 × #A78BFA→#38BDF8)，深色曜石底 #0C0B18。 */
+
+body.lab-composed .ime-card[data-look="ds-ether"]{
+  overflow:hidden!important;
+  isolation:isolate;
+  clip-path:none!important;
+  filter:none!important;
+  backdrop-filter:none!important;
+  padding:5px 10px!important;
+  gap:4px!important;
+  background:#0c0b18!important;
+  border:1px solid rgba(129,140,248,.42)!important;
+  border-radius:14px!important;
+  color:#d3d0ee!important;
+  box-shadow:0 10px 26px rgba(7,6,18,.38)!important;
+}
+.ime-card[data-look="ds-ether"]::before{display:none!important}
+.ime-card[data-look="ds-ether"]::after{
+  content:""!important;display:block!important;
+  position:absolute;inset:0;padding:1px;border-radius:inherit;pointer-events:none;z-index:3;
+  background:conic-gradient(from var(--ether-ang,14deg),rgba(99,102,241,0) 0deg,#8b5cf6 64deg,#38bdf8 118deg,rgba(56,189,248,0) 175deg,rgba(167,139,250,0) 210deg,#a78bfa 286deg,rgba(99,102,241,0) 360deg);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;
+  mask-composite:exclude;
+  opacity:.74;
+}
+.ime-card[data-look="ds-ether"] .lab-fx{display:none!important}
+.ime-card[data-look="ds-ether"] .he-field-canvas{
+  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;
+}
+.ime-card[data-look="ds-ether"] .lab-pill{
+  box-sizing:border-box;z-index:1;pointer-events:none;
+  border-radius:999px!important;
+  border:1px solid rgba(196,181,253,.66)!important;
+  background:linear-gradient(135deg,rgba(14,13,26,.54),rgba(55,48,163,.36) 55%,rgba(14,165,233,.24))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.26),0 0 14px rgba(139,92,246,.32)!important;
+}
+.ime-card[data-look="ds-ether"] .cand-list{position:relative;z-index:2;gap:2px!important}
+.ime-card[data-look="ds-ether"]:not(.clip-panel) .cand-text{overflow:visible!important}
+.ime-card[data-look="ds-ether"] .cand-item{
+  padding:3px 9px!important;border:0!important;background:transparent!important;
+  box-shadow:none!important;font-weight:500!important;color:#d3d0ee!important;
+  transition:color .14s ease!important;
+}
+.ime-card[data-look="ds-ether"] .cand-item:hover,
+.ime-card[data-look="ds-ether"] .cand-item.active:hover{background:transparent!important}
+.ime-card[data-look="ds-ether"] .cand-item.active{
+  color:#ffffff!important;font-weight:600!important;text-shadow:0 1px 3px rgba(6,5,16,.70)!important;
+}
+.ime-card[data-look="ds-ether"].clip-panel .cand-item.active{
+  text-shadow:none!important;
+}
+.ime-card[data-look="ds-ether"] .cand-idx{font-family:"Cascadia Mono",Consolas,monospace;opacity:.62}
+.ime-card[data-look="ds-ether"] .cand-item.active .cand-idx{color:#a5f3fc!important;opacity:1}
+.ime-card[data-look="ds-ether"] #cand-pager{
+  position:relative;z-index:2;font-family:"Cascadia Mono",Consolas,monospace;
+  color:#c4b5fd!important;opacity:.76;
+}
+body.lab-composed .ime-card.clip-panel[data-look="ds-ether"]{
+  border-radius:13px!important;padding:7px 8px 8px!important;
+}
+body.lab-composed .ime-card.clip-panel[data-look="ds-ether"] .cand-item{padding:4px 10px!important}
+body.lab-composed .ime-card.clip-panel[data-look="ds-ether"] .lab-pill{border-radius:9px!important}
+.ime-card[data-look="ds-ether"] .clip-badge{
+  border-color:rgba(167,139,250,.48);color:#ede9fe;background:rgba(99,102,241,.22);
+}

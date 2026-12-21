@@ -64,7 +64,7 @@ static AppTab g_curTab = TAB_SETUP;
 struct AppConfig {
     int candPerPage = 7;
     int theme = 0; // 0=Auto, 1=Light, 2=Dark
-    int style = 0; // 0=Fluent, 1=Linear, 2=LiquidGlass, 3=NeoBrutalism, 4=Neumorphism, 5=RetroCRT, 6=Muji
+    int style = 35; // 默认：35=赫利孔极光液 (Helios Ether / ds-ether)
     int uiSlide = -1, uiDynamic = -1, uiPage = -1;
     bool anim = true;
     int animPreset = 0; // 0=灵动水润, 1=机械触感, 2=未来赛博, 3=禅意气泡
@@ -96,8 +96,8 @@ static bool g_settingsInitial=true;
 static std::wstring g_iniPath;
 static std::wstring g_dataDir;
 
-static bool IsRetainedStyle(int id){switch(id){case 8:case 10:case 11:case 17:case 18:case 19:case 25:case 26:case 27:case 28:case 29:case 30:case 31:case 32:case 33:case 34:return true;default:return false;}}
-static const wchar_t* kPresetNames[]={L"琉璃幻彩",L"极简磁吸",L"莫奈睡莲",L"故障艺术",L"生成式 · 流场",L"现代原生",L"苹果玻璃",L"新野兽派",L"字符故障 · LetterGlitch",L"生成式 · 粒子星云",L"分形脉冲",L"液态玻璃 · iOS 26/27",L"纸白",L"墨色",L"新拟物派",L"赛博朋克霓虹",L"街机 CRT",L"酸性切片",L"波普艺术",L"合成波",L"暗夜聚光",L"电光脉冲",L"极光流体",L"矩阵解码",L"流金铬影",L"Dot Field · 立体透镜点阵",L"Micro Slats · 信号微板光栅",L"Glass Surface · 液态光学",L"电子墨水屏",L"瑞士网格",L"磁针场 · Magnetic Needles",L"有序抖动场 · Bayer Dither",L"水下焦散 · Caustic Pool",L"测绘等高线 · Topo Contour",L"半调印刷 · Halftone Screen"};
+static bool IsRetainedStyle(int id){switch(id){case 35:case 8:case 10:case 11:case 17:case 18:case 19:case 25:case 26:case 27:case 28:case 29:case 30:case 31:case 32:case 33:case 34:return true;default:return false;}}
+static const wchar_t* kPresetNames[]={L"琉璃幻彩",L"极简磁吸",L"莫奈睡莲",L"故障艺术",L"生成式 · 流场",L"现代原生",L"苹果玻璃",L"新野兽派",L"字符故障 · LetterGlitch",L"生成式 · 粒子星云",L"分形脉冲",L"液态玻璃 · iOS 26/27",L"纸白",L"墨色",L"新拟物派",L"赛博朋克霓虹",L"街机 CRT",L"酸性切片",L"波普艺术",L"合成波",L"暗夜聚光",L"电光脉冲",L"极光流体",L"矩阵解码",L"流金铬影",L"Dot Field · 立体透镜点阵",L"Micro Slats · 信号微板光栅",L"Glass Surface · 液态光学",L"电子墨水屏",L"瑞士网格",L"磁针场 · Magnetic Needles",L"有序抖动场 · Bayer Dither",L"水下焦散 · Caustic Pool",L"测绘等高线 · Topo Contour",L"半调印刷 · Halftone Screen",L"赫利孔极光液 · Helios Ether"};
 static const wchar_t* kslideNames[]={L"跟随预设",L"预设原效",L"无滑动",L"流体滑动",L"弹簧滑动",L"胶冻形变",L"惯性回弹",L"像素步进",L"扫光滑块",L"目标锁定",L"磁吸滑动"};
 static const wchar_t* kdynamicNames[]={L"跟随预设",L"预设原效",L"无动态",L"弹性磁吸",L"雾光呼吸 · 增强",L"虹彩相位",L"扫描显影",L"故障切片",L"像素解构",L"卡通挤压",L"运动残像",L"墨色晕染",L"轮廓描画",L"光束巡游",L"聚光灯",L"电光流边",L"极光流体",L"矩阵脉冲",L"流金反光"};
 static const wchar_t* kpageFxNames[]={L"跟随预设",L"无翻页文字特效",L"轻淡入",L"上浮",L"错位波浪",L"立体翻转",L"微缩放",L"横向滑入",L"字符解码",L"瞬时故障"};
@@ -187,7 +187,7 @@ static bool DetectSystemDarkMode() {
     return val == 0;
 }
 
-static bool IsCurrentDark() { return false; }
+static bool IsCurrentDark() { return true; }
 
 // Fluent 调色板
 struct Palette {
@@ -844,7 +844,7 @@ static bool ParseWordLine(const std::wstring& line, std::wstring& outWord, std::
 }
 
 static void DoExportUserWords(HWND hWnd) {
-    wchar_t szFile[MAX_PATH] = L"Nemesis_UserWords_Backup.txt";
+    wchar_t szFile[MAX_PATH] = L"Mnemosyne_UserWords_Backup.txt";
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = hWnd;
     ofn.lpstrFilter = L"文本词库文件 (*.txt;*.tsv)\0*.txt;*.tsv\0所有文件 (*.*)\0*.*\0";
@@ -874,7 +874,7 @@ static void DoExportUserWords(HWND hWnd) {
     char header[512];
     sprintf_s(header,
         "# ========================================================\n"
-        "# Nemesis 输入法 - 用户自造词库备份\n"
+        "# Mnemosyne 输入法 - 用户自造词库备份\n"
         "# 导出时间: %04d-%02d-%02d %02d:%02d:%02d\n"
         "# 格式规范: 词条 [Tab] 拼音 [Tab] 词频\n"
         "# ========================================================\n",
@@ -985,7 +985,7 @@ static void LoadConfig() {
         else if (k == "theme") g_cfg.theme = std::atoi(v.c_str());
         else if (k == "style") {
             int sv = std::atoi(v.c_str());
-            g_cfg.style = IsRetainedStyle(sv) ? sv : 17;
+            g_cfg.style = IsRetainedStyle(sv) ? sv : 35;
         }
         else if(k=="ui_slide")g_cfg.uiSlide=std::atoi(v.c_str());else if(k=="ui_dynamic")g_cfg.uiDynamic=std::atoi(v.c_str());else if(k=="ui_page")g_cfg.uiPage=std::atoi(v.c_str());else if (k == "anim") g_cfg.anim = on;
         else if (k == "anim_preset") g_cfg.animPreset = std::atoi(v.c_str());
@@ -1020,7 +1020,7 @@ static bool SaveConfig() {
         std::ofstream fout(path);
         if (!fout.is_open()) return false;
 
-        fout << "# Nemesis 输入法设置 (UTF-8 / ASCII)\n";
+        fout << "# Mnemosyne 输入法设置 (UTF-8 / ASCII)\n";
         fout << "assoc=" << (g_cfg.assoc ? "1" : "0") << "\n";
         fout << "keylog=0\n";
         fout << "cand_per_page=" << g_cfg.candPerPage << "\n";
@@ -1128,7 +1128,7 @@ static bool DoInstallIME(HWND hWnd) {
     ShellExecuteW(NULL, L"open", L"powershell.exe", psCmd.c_str(), NULL, SW_HIDE);
 
     MessageBoxW(hWnd,
-                L"Nemesis 输入法安装/更新成功！\n\n"
+                L"Mnemosyne 输入法安装/更新成功！\n\n"
                 L"• 核心 TSF 组件与离线字典已就绪\n"
                 L"• 语言档案已自动激活\n"
                 L"• 您可直接在任何输入框按「Win + 空格」切换并使用！",
@@ -1137,7 +1137,7 @@ static bool DoInstallIME(HWND hWnd) {
 }
 
 static bool DoUninstallIME(HWND hWnd) {
-    if (MessageBoxW(hWnd, L"确定要从系统中安全卸载 Nemesis 输入法吗？", L"卸载确认", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+    if (MessageBoxW(hWnd, L"确定要从系统中安全卸载 Mnemosyne 输入法吗？", L"卸载确认", MB_YESNO | MB_ICONQUESTION) != IDYES) {
         return false;
     }
 
@@ -1174,7 +1174,7 @@ static bool DoUninstallIME(HWND hWnd) {
         ShellExecuteW(hWnd, L"open", L"regsvr32.exe", cmd.c_str(), NULL, SW_HIDE);
     }
 
-    MessageBoxW(hWnd, L"Nemesis 输入法已成功从系统中安全卸载！", L"卸载完成", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(hWnd, L"Mnemosyne 输入法已成功从系统中安全卸载！", L"卸载完成", MB_OK | MB_ICONINFORMATION);
     return true;
 }
 
@@ -1287,7 +1287,13 @@ static bool HandleApprovedAction(HWND owner,int action){
         g_curTab=g_settingsView.section==3?TAB_SETUP:TAB_SETTINGS;g_scrollY=0;return true;
     }
     if(action>=mnsettings::PresetBase&&action<mnsettings::PresetBase+(int)_countof(kPresetNames)){
-        const int id=action-mnsettings::PresetBase;if(IsRetainedStyle(id)){g_cfg.style=id;g_settingsNotice=L"预设已选择，保存后生效。";}return true;
+        const int id=action-mnsettings::PresetBase;
+        if(IsRetainedStyle(id)){
+            g_cfg.style=id;
+            if(SaveConfig())g_settingsNotice=std::wstring(L"已切换并应用：")+kPresetNames[id];
+            else g_settingsNotice=L"预设保存失败，请检查配置目录权限。";
+        }
+        return true;
     }
     switch(action){
     case mnsettings::FontMinus:g_cfg.fontSize=(std::max)(14,g_cfg.fontSize-1);break;
@@ -1315,7 +1321,9 @@ static bool HandleApprovedAction(HWND owner,int action){
     case mnsettings::RepoEdit:if(g_repositoryEdit)SetFocus(g_repositoryEdit);return true;
     default:return false;
     }
-    g_settingsNotice=L"字号已调整，保存后生效。";return true;
+    if(SaveConfig())g_settingsNotice=L"字号已即时应用："+std::to_wstring(g_cfg.fontSize)+L" px";
+    else g_settingsNotice=L"字号保存失败，请检查配置目录权限。";
+    return true;
 }
 
 static UIAction HitTest(int x, int y) {
@@ -1400,7 +1408,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }break;
     }
-    case WM_CTLCOLOREDIT:{SetTextColor((HDC)wp,mnsettings::kInk);SetBkColor((HDC)wp,RGB(255,255,255));return (LRESULT)GetStockObject(WHITE_BRUSH);}
+    case WM_CTLCOLOREDIT:{static HBRUSH darkEdit=CreateSolidBrush(mnsettings::kInputBg);SetTextColor((HDC)wp,mnsettings::kInk);SetBkColor((HDC)wp,mnsettings::kInputBg);return (LRESULT)darkEdit;}
     case WM_COMMAND:if(LOWORD(wp)==4201&&HIWORD(wp)==0){HandleApprovedAction(hWnd,mnsettings::RepoSave);InvalidateRect(hWnd,nullptr,FALSE);return 0;}break;
 
     case WM_NCCALCSIZE: {
@@ -1606,7 +1614,11 @@ case ACT_PAGE_MENU: {HMENU popup=CreatePopupMenu();for(int i=0;i<10;i++)AppendMe
             case ACT_ANIM_PRESET_1: g_cfg.animPreset = 1; break;
             case ACT_ANIM_PRESET_2: g_cfg.animPreset = 2; break;
             case ACT_ANIM_PRESET_3: g_cfg.animPreset = 3; break;
-            case ACT_CHK_SMART_PUNCT: g_cfg.smartPunct = !g_cfg.smartPunct; break;
+            case ACT_CHK_SMART_PUNCT:
+                g_cfg.smartPunct = !g_cfg.smartPunct;
+                if (SaveConfig()) g_settingsNotice = g_cfg.smartPunct ? L"已开启成对标点智能匹配。" : L"已关闭成对标点智能匹配。";
+                else g_settingsNotice = L"设置保存失败，请检查配置目录权限。";
+                break;
             case ACT_BTN_IMPORT_WORDS:
                 DoImportUserWords(hWnd);
                 break;
@@ -1824,7 +1836,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
     HWND hWnd = CreateWindowExW(
         WS_EX_APPWINDOW,
         kClass,
-        L"Nemesis 输入法设置中心",
+        L"Mnemosyne 输入法设置中心",
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
         x, y, winInitW, winInitH,
         NULL, NULL, hInstance, NULL

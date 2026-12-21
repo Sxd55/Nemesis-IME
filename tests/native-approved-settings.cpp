@@ -17,7 +17,7 @@ int wmain(){
     Gdiplus::GetImageEncoders(count,bytes,list);bool found=false;
     for(UINT i=0;i<count;++i)if(wcscmp(list[i].MimeType,L"image/png")==0){png=list[i].Clsid;found=true;}
     assert(found);std::filesystem::create_directories(L"artifacts/settings-native/screenshots");
-    mnsettings::Model model;model.preset=27;model.presetName=L"Glass Surface · 液态光学";
+    mnsettings::Model model;model.preset=35;model.presetName=L"赫利孔极光液 · Helios Ether";
     model.version=L"" MNEMOSYNE_FILE_VERSION_STRING;model.repository=L"https://github.com/Sxd55/Nemesis-IME";model.automatic=true;
     model.canOneClickUpdate=true;model.hasRelease=true;model.updateVersion=L"v2026.12.19.1";model.updateSizeText=L"20.9 MB";
     model.updateNotes=L"• 新增苹果 iOS 26/27 实时桌面 WebGL2 物理液态玻璃皮肤\n• 升级微信/QQ 式一键下载与免点击无缝更新";
@@ -37,17 +37,17 @@ int wmain(){
         for(int bottom=0;bottom<2;++bottom){
             if(bottom)view.scroll=view.maxScroll;
             mnsettings::Render(dc,w,h,scale,model,view);
-            assert(view.maxScroll>=0&&view.scroll<=view.maxScroll);bool hasSave=false,hasNav=false;
+            assert(view.maxScroll>=0&&view.scroll<=view.maxScroll);bool hasClose=false,hasNav=false;
             for(const auto& hit:view.hits){assert(hit.rect.left>=0&&hit.rect.top>=0&&hit.rect.right<=w&&hit.rect.bottom<=h);
-                hasSave|=hit.action==a.save;hasNav|=hit.action==mnsettings::NavMemory;
+                assert(hit.action!=a.save);hasClose|=hit.action==a.close;hasNav|=hit.action==mnsettings::NavMemory;
                 if(hit.action>=mnsettings::PresetBase)allPresets.insert(hit.action-mnsettings::PresetBase);
-            }assert(hasSave&&hasNav);
+            }assert(hasClose&&hasNav);
             auto name=L"artifacts/settings-native/screenshots/"+std::to_wstring(width)+L"-dpi"+std::to_wstring(int(scale*100))+L"-section"+std::to_wstring(section)+(bottom?L"-bottom.png":L"-top.png");
             Gdiplus::Bitmap output(bitmap,nullptr);assert(output.Save(name.c_str(),&png,nullptr)==Gdiplus::Ok);++fixtures;
         }
         mnsettings::CycleFocus(view,false);assert(view.focus!=0);mnsettings::ChangeSection(view,mnsettings::NavMemory);assert(view.scroll==0&&view.section==2&&view.focus==mnsettings::NavMemory);
         SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
     }
-    assert(allPresets.size()==16);mnsettings::ClearAssets();Gdiplus::GdiplusShutdown(token);
-    std::cout<<"PASS: "<<fixtures<<" native raster fixtures; 16 real embedded thumbnails; 100/150% DPI, narrow scrolling, clipped hit regions, fixed footer and focus.\n";
+    assert(allPresets.size()==17);mnsettings::ClearAssets();Gdiplus::GdiplusShutdown(token);
+    std::cout<<"PASS: "<<fixtures<<" native raster fixtures; 17 real embedded thumbnails; 100/150% DPI, narrow scrolling, clipped hit regions, instant-apply footer and focus.\n";
 }
