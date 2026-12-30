@@ -167,7 +167,7 @@ let card = null, list = null, pill = null;
 let canvas2d = null, ctx2d = null;
 let canvasGL = null, gl = null, glReady = false, glProgs = {};
 let activeLook = '';
-let frame = 0, lastNow = 0, enabled = false, hostVisible = true, initialized = false;
+let frame = 0, lastNow = 0, enabled = false, hostVisible = true, initialized = false, lastVertical = false;
 let w = 0, h = 0, dpr = 1;
 
 // Probe spring & kinetic state
@@ -550,12 +550,16 @@ function sync(el, state, motion) {
     needleAngles = null;
   }
 
+  const isVertical = card.classList.contains('clip-panel') || card.classList.contains('narrow-vertical');
+  const verticalChanged = isVertical !== lastVertical;
+  lastVertical = isVertical;
   const active = list?.querySelector('.active');
   if (!active) return;
   let ax = active.offsetLeft, ay = active.offsetTop, ap = active.offsetParent;
   while (ap && ap !== card) { ax += ap.offsetLeft; ay += ap.offsetTop; ap = ap.offsetParent; }
   tx = ax; ty = ay; tw = active.offsetWidth; th = active.offsetHeight;
-  if (!initialized || lookChanged || !motion || Math.abs(nh - prevH) > 30) {
+  const canRun = !!motion && !reduced.matches && hostVisible && !document.hidden;
+  if (!initialized || lookChanged || verticalChanged || !canRun || Math.abs(nh - prevH) > 30) {
     px = tx; py = ty; pw = tw; ph = th;
     trailX = px + pw * 0.5; trailY = py + ph * 0.5;
     vx = 0; vy = 0;
@@ -566,7 +570,7 @@ function sync(el, state, motion) {
 
   enabled = !!motion && !reduced.matches;
   if (enabled && hostVisible && !frame && !document.hidden) frame = requestAnimationFrame(tick);
-  else if (!enabled) cancel();
+  else if (!enabled || !hostVisible || document.hidden) cancel();
 }
 
 window.IMEMicroField = {
@@ -583,9 +587,9 @@ document.addEventListener('visibilitychange', () => {
   else if (enabled && hostVisible && !frame) frame = requestAnimationFrame(tick);
 });
 window.addEventListener('ime-host-visibility', e => {
-  hostVisible = !!e.detail;
+  hostVisible = typeof e.detail === 'boolean' ? e.detail : e.detail?.visible !== false;
   if (!hostVisible) cancel();
-  else if (enabled && !frame) frame = requestAnimationFrame(tick);
+  else if (enabled && !frame && !document.hidden) frame = requestAnimationFrame(tick);
 });
 window.addEventListener('pagehide', cancel);
 })();

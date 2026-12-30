@@ -13,7 +13,7 @@ body.lab-composed .ime-card.ime-card[data-look^="lr-"]{
 .ime-card[data-look^="lr-"]::after{display:none!important}
 .ime-card[data-look^="lr-"] .lr-canvas-2d,
 .ime-card[data-look^="lr-"] .lr-canvas-gl{
-  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;
+  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;border-radius:inherit;
 }
 .ime-wrapper > .lr-ios27-canvas{
   position:absolute;pointer-events:none;z-index:0;display:block;
@@ -28,12 +28,13 @@ body.lab-composed .ime-card.ime-card[data-look^="lr-"]{
 }
 .ime-card[data-look^="lr-"] .cand-item:hover,
 .ime-card[data-look^="lr-"] .cand-item.active:hover{background:transparent!important}
-.ime-card[data-look^="lr-"]:not(.clip-panel) .cand-text{overflow:visible!important}
+.ime-card[data-look^="lr-"]:not(.clip-panel):not(.narrow-vertical) .cand-text{overflow:visible!important}
 .ime-card[data-look^="lr-"] .cand-idx{color:inherit!important;font-family:"Cascadia Mono",Consolas,monospace;opacity:.68}
 .ime-card[data-look^="lr-"] #cand-pager{
   position:relative;z-index:2;font-family:"Cascadia Mono",Consolas,monospace;opacity:.72;
 }
-body.lab-composed .ime-card.ime-card.clip-panel[data-look^="lr-"] .cand-item{padding:4px 10px!important}
+body.lab-composed .ime-card.ime-card.clip-panel[data-look^="lr-"] .cand-item,
+body.lab-composed .ime-card.ime-card.narrow-vertical[data-look^="lr-"] .cand-item{padding:4px 10px!important}
 
 /* ===== ID 8: 字符故障 · React Bits LetterGlitch ===== */
 body.lab-composed .ime-card.ime-card[data-look="lr-letterglitch"]{
@@ -70,7 +71,8 @@ body.lab-composed .ime-card.ime-card[data-look="lr-fractal-light"]{
   color:#3d2f52!important;
   box-shadow:0 4px 12px rgba(130,90,185,.20)!important;
 }
-body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-fractal-light"]{
+body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-fractal-light"],
+body.lab-composed .ime-card.ime-card.narrow-vertical[data-look="lr-fractal-light"]{
   border-radius:14px!important;padding:8px 10px!important;
 }
 .ime-card[data-look="lr-fractal-light"] .lab-pill{
@@ -79,7 +81,8 @@ body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-fractal-light"]{
   background:linear-gradient(135deg,rgba(255,255,255,.68),rgba(255,255,255,.26))!important;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 2px 8px rgba(139,92,246,.18)!important;
 }
-.ime-card.clip-panel[data-look="lr-fractal-light"] .lab-pill{border-radius:9px!important}
+.ime-card.clip-panel[data-look="lr-fractal-light"] .lab-pill,
+.ime-card.narrow-vertical[data-look="lr-fractal-light"] .lab-pill{border-radius:9px!important}
 .ime-card[data-look="lr-fractal-light"] .cand-item{color:#3d2f52!important;font-weight:600!important}
 .ime-card[data-look="lr-fractal-light"] .cand-item.active{color:#1b0f2e!important;text-shadow:0 0 6px rgba(255,255,255,.92)!important}
 .ime-card[data-look="lr-fractal-light"] .cand-item.active .cand-idx{color:#9333ea!important;opacity:1;font-weight:700}
@@ -97,7 +100,8 @@ body.lab-composed .ime-card.ime-card[data-look="lr-ios27-glass"]{
   overflow:visible!important;
   color:#0f172a!important;
 }
-body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-ios27-glass"]{
+body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-ios27-glass"],
+body.lab-composed .ime-card.ime-card.narrow-vertical[data-look="lr-ios27-glass"]{
   border-radius:20px!important;padding:9px 12px 10px!important;
 }
 .ime-card[data-look="lr-ios27-glass"] .lab-pill{
@@ -108,7 +112,7 @@ body.lab-composed .ime-card.ime-card.clip-panel[data-look="lr-ios27-glass"]{
   color:#0f172a!important;text-shadow:0 1px 4px rgba(255,255,255,.6)!important;
   transition:transform .16s cubic-bezier(.22,1,.36,1),color .12s ease!important;
 }
-body.lab-composed .ime-card.ime-card[data-look="lr-ios27-glass"]:not(.clip-panel) .cand-item.active{
+body.lab-composed .ime-card.ime-card[data-look="lr-ios27-glass"]:not(.clip-panel):not(.narrow-vertical) .cand-item.active{
   transform:scale(1.05)!important;
 }
 .ime-card[data-look="lr-ios27-glass"] .cand-item.active{color:#020617!important;font-weight:700!important}

@@ -200,6 +200,20 @@ inline void WriteDiagnosticEvent(HINSTANCE instance, DiagnosticEvent event,
         FAILED(StringCchCatW(path, _countof(path), L"tip_debug.log"))) return;
     HANDLE handle = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
+        // 正式安装目录（如 Program Files）对普通用户只读时，安全回退至 %LOCALAPPDATA%\MMfreeIME\tip_debug.log
+        wchar_t localApp[MAX_PATH] = {};
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, _countof(localApp));
+        if (n > 0 && n < _countof(localApp) &&
+            SUCCEEDED(StringCchCopyW(path, _countof(path), localApp)) &&
+            SUCCEEDED(StringCchCatW(path, _countof(path), L"\\MMfreeIME"))) {
+            CreateDirectoryW(path, nullptr);
+            if (SUCCEEDED(StringCchCatW(path, _countof(path), L"\\tip_debug.log"))) {
+                handle = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            }
+        }
+    }
     if (handle == INVALID_HANDLE_VALUE) return;
     BY_HANDLE_FILE_INFORMATION info = {};
     LARGE_INTEGER length = {}, offset = {};

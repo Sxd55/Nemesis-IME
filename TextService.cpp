@@ -313,7 +313,7 @@ static TipCfg IniLoad(const std::wstring& dllDir)
             "# keylog: 0 = off (default), 1 = log every key event to tip_debug.log\r\n"
             "# cand_per_page: 5, 7, 9 (default: 7)\r\n"
             "# theme: 0 = auto (follow Windows theme), 1 = light, 2 = dark\r\n"
-            "# style: 0..10 官方全景展厅 11 大风格预设合一\r\n"
+            "# style: 35 默认赫利孔极光液 (Helios Ether)\r\n"
             "# anim:  0 = off, 1 = on (sliding capsule, fade, width morph, page slide)\r\n"
             "# font_size: 14-36 logical px, 14 compact default\r\n"
             "# layout_dir: 0 = 横排(默认), 1 = 竖排\r\n"
@@ -322,7 +322,7 @@ static TipCfg IniLoad(const std::wstring& dllDir)
             "keylog=0\r\n"
             "cand_per_page=7\r\n"
             "theme=0\r\n"
-            "style=0\r\n"
+            "style=35\r\n"
             "anim=1\r\n"
             "font_size=14\r\n"
             "layout_dir=0\r\n"
@@ -467,6 +467,7 @@ CTextService::~CTextService()
     _candWin.onMemoryReload = nullptr;
     _candWin.onUndoLearning = nullptr;
     _JoinLearningIo(); // Finite shutdown drain; no worker can outlive DLL code.
+    if (_pSavedDocMgr) { _pSavedDocMgr->Release(); _pSavedDocMgr = nullptr; }
     if (_shownContext) _shownContext->Release();
     if (_shownAnchor) _shownAnchor->Release();
     _ReleaseCompositionReference();
@@ -661,7 +662,8 @@ STDMETHODIMP CTextService::Deactivate()
 
 STDMETHODIMP CTextService::OnSetFocus(BOOL fForeground)
 {
-    if(!fForeground)_shortcutKeys.Reset();
+    // 失焦与重新获焦均强制复位修饰键缓存，杜绝跨窗口/全局热键/截图吞掉 KEYUP 后永久放行打不出中文
+    _shortcutKeys.Reset();
     __try {
         if (_inputModeIndicator) _inputModeIndicator->SetForeground(fForeground != FALSE);
         if (fForeground) {
@@ -1617,6 +1619,7 @@ bool CTextService::_PrepareInputContext(ITfContext* context)
                          (_shownContext && !SameContext(_shownContext, context)) ||
                          (_lastCommitContext && !SameContext(_lastCommitContext, context));
     if (!editable || changed) {
+        if (changed && !_HasCtrlOrAltDown()) _shortcutKeys.Reset();
         // Some editors refuse StartComposition. The shown candidate still owns
         // a context, and its buffered input must never be committed into the
         // next field. Invalidate queued clicks before releasing those owners.

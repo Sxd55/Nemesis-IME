@@ -56,10 +56,11 @@ enum class UIStyle {
     MfCaustic = 32,    // 32 → 水下焦散（WebUI 响应式微场）
     MfTopo = 33,       // 33 → 测绘等高线（WebUI 响应式微场）
     MfHalftone = 34,   // 34 → 半调印刷（WebUI 响应式微场）
+    HeliosEther = 35,  // 35 → 赫利孔极光液（默认 WebUI 皮肤）
     Aura = 17
 };
 
-__declspec(selectany) UIStyle g_uiStyle = UIStyle::BorderBeam;
+__declspec(selectany) UIStyle g_uiStyle = UIStyle::HeliosEther;
 __declspec(selectany) bool g_animEnabled = true;
 
 // 动效风格预设系统（兼容层：每套预设现已原生绑定其专属动效物理管线）

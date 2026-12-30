@@ -92,7 +92,7 @@ void main() {
 }`;
 
 let card = null, canvas = null, gl = null, prog = null, u = null, ctx2d = null;
-let raf = 0, lastTs = 0, simTime = 0, activeRun = false, useGL = false;
+let raf = 0, lastTs = 0, simTime = 0, activeRun = false, useGL = false, hostVisible = true, lastCanAnimate = false;
 let width = 320, height = 36, dpr = 1, vertical = 0;
 let px = 40, py = 18, pw = 64, ph = 26;
 let tx = 40, ty = 18, tw = 64, th = 26;
@@ -114,6 +114,21 @@ function ensureCanvas(target) {
     canvas.className = 'he-field-canvas';
     canvas.setAttribute('aria-hidden', 'true');
     card.insertBefore(canvas, card.firstChild);
+  }
+  if (canvas && !canvas.dataset.heEventsBound) {
+    canvas.dataset.heEventsBound = '1';
+    canvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      stopLoop();
+      gl = null; prog = null; u = null; useGL = false;
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      if (!card) return;
+      ensureCanvas(card);
+      resizeCanvas();
+      drawFrame();
+      resumeIfActive();
+    });
   }
   if (!gl && !ctx2d) {
     const g = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'low-power', preserveDrawingBuffer: true });
@@ -173,7 +188,7 @@ function resizeCanvas() {
     width = w; height = h; canvas.width = bw; canvas.height = bh;
     if (gl) gl.viewport(0, 0, bw, bh);
   }
-  vertical = card.classList.contains('clip-panel') ? 1 : 0;
+  vertical = (card.classList.contains('clip-panel') || card.classList.contains('narrow-vertical')) ? 1 : 0;
 }
 
 function drawFrame() {
@@ -204,7 +219,7 @@ function drawFrame() {
 }
 
 function tick(ts) {
-  if (!activeRun || document.hidden || !card || card.dataset.look !== 'ds-ether' || card.hidden) {
+  if (!activeRun || !hostVisible || document.hidden || !card || card.dataset.look !== 'ds-ether' || card.hidden) {
     raf = 0; lastTs = 0; return;
   }
   const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) * 0.001)) : 0.016;
@@ -230,8 +245,36 @@ function stopLoop() {
   lastTs = 0;
 }
 
+function resumeIfActive() {
+  if (!card || card.dataset.look !== 'ds-ether' || card.hidden || !hostVisible || document.hidden || !lastCanAnimate || reduced.matches) {
+    stopLoop();
+    return;
+  }
+  ensureCanvas(card);
+  resizeCanvas();
+  activeRun = true;
+  drawFrame();
+  if (!raf) raf = requestAnimationFrame(tick);
+}
+
+window.addEventListener('ime-host-visibility', e => {
+  hostVisible = typeof e.detail === 'boolean' ? e.detail : e.detail?.visible !== false;
+  if (hostVisible) resumeIfActive(); else stopLoop();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopLoop(); else resumeIfActive();
+});
+window.addEventListener('pagehide', () => {
+  hostVisible = false;
+  stopLoop();
+});
+reduced.addEventListener('change', () => {
+  if (reduced.matches) stopLoop(); else resumeIfActive();
+});
+
 window.IMEHeliosEther = {
   sync(target, state, canAnimate) {
+    lastCanAnimate = !!canAnimate;
     if (!target || target.dataset.look !== 'ds-ether') {
       stopLoop();
       const stale = target?.querySelector('.he-field-canvas');
@@ -242,7 +285,7 @@ window.IMEHeliosEther = {
     canvas.style.display = 'block';
     resizeCanvas();
     measureProbe();
-    if (!canAnimate || reduced.matches || target.hidden) {
+    if (!canAnimate || !hostVisible || document.hidden || reduced.matches || target.hidden) {
       stopLoop();
       px = tx; py = ty; pw = tw; ph = th; vx = 0; vy = 0;
       drawFrame();
@@ -261,7 +304,7 @@ window.IMEHeliosEther = {
     this.impulse(1.0);
   },
   diagnostics() {
-    return { useGL, activeRun, width, height, vertical };
+    return { useGL, activeRun, running: !!raf, hostVisible, width, height, vertical };
   },
 };
 })();

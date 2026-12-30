@@ -24,6 +24,7 @@ enum Page { PageConfirm = 0, PageProgress = 1, PageFinish = 2 };
 enum CtrlId {
     IdClose = 101,
     IdMinimize = 102,
+    IdToggleTheme = 103,
     IdCancel = 201,
     IdStartUninstall = 202,
     IdCheckPurge = 203,
@@ -42,6 +43,7 @@ struct UninstApp {
     HWND hwnd = nullptr;
     float scale = 1.0f;
     BrandLogoCache logo;
+    bool darkTheme = false; // false=A 极光玉白（默认）, true=B 极光静曜
 
     Page page = PageConfirm;
     bool purgeUserData = false;
@@ -162,6 +164,7 @@ void PaintUninstaller(UninstApp* app, HDC targetDc) {
     const float s = app->scale;
     const float W = static_cast<float>(pw) / s;
     const float H = static_cast<float>(ph) / s;
+    const UiPalette& P = GetPalette(app->darkTheme);
 
     HDC memDc = CreateCompatibleDC(targetDc);
     HBITMAP bmp = CreateCompatibleBitmap(targetDc, pw, ph);
@@ -176,40 +179,40 @@ void PaintUninstaller(UninstApp* app, HDC targetDc) {
 
         app->hits.clear();
 
-        DrawWindowBackdrop(g, W, H);
+        DrawWindowBackdrop(g, W, H, P);
 
-        if (auto* logoBmp = app->logo.Get()) {
-            g.DrawImage(logoBmp, Gdiplus::RectF(20.0f, 13.0f, 20.0f, 20.0f));
-        }
-        DrawTextBox(g, L"卸载 Mnemosyne 输入法", 47.0f, 8.0f, 240.0f, 30.0f, 12.5f, kInk, true);
+        DrawBrandIcon(g, app->logo.Get(), 20.0f, 13.0f, 20.0f);
+        DrawTextBox(g, L"卸载 Mnemosyne 输入法", 47.0f, 8.0f, 220.0f, 30.0f, 12.5f, P.ink, true);
 
-        DrawButton(g, app->hits, s, L"−", W - 82.0f, 9.0f, 32.0f, 28.0f, IdMinimize, app->hoverId, app->pressId, false, false, true, 14.0f);
-        DrawButton(g, app->hits, s, L"×", W - 44.0f, 9.0f, 32.0f, 28.0f, IdClose, app->hoverId, app->pressId, false, false, !app->running, 14.0f);
-        Gdiplus::Pen rulePen(C(kRule), 1.0f);
+        DrawButton(g, app->hits, s, P, app->darkTheme ? L"玉白" : L"静曜", W - 134.0f, 9.0f, 46.0f, 28.0f,
+                   IdToggleTheme, app->hoverId, app->pressId, false, false, true, 11.5f, true, false);
+        DrawButton(g, app->hits, s, P, L"−", W - 82.0f, 9.0f, 32.0f, 28.0f, IdMinimize, app->hoverId, app->pressId, false, false, true, 14.0f);
+        DrawButton(g, app->hits, s, P, L"×", W - 44.0f, 9.0f, 32.0f, 28.0f, IdClose, app->hoverId, app->pressId, false, false, !app->running, 14.0f, false, true);
+        Gdiplus::Pen rulePen(C(P.line), 1.0f);
         g.DrawLine(&rulePen, 1.0f, 45.0f, W - 1.0f, 45.0f);
-        DrawAuroraTopEdge(g, W, 2.0f);
 
         if (app->page == PageConfirm) {
-            if (auto* logoBmp = app->logo.Get()) {
-                g.DrawImage(logoBmp, Gdiplus::RectF(32.0f, 68.0f, 48.0f, 48.0f));
-            }
-            DrawTextBox(g, L"确定要卸载 Mnemosyne 输入法吗？", 94.0f, 68.0f, W - 126.0f, 28.0f, 17.5f, kInk, true);
+            DrawBrandIcon(g, app->logo.Get(), 30.0f, 66.0f, 46.0f);
+            DrawTextBox(g, L"确定要卸载 Mnemosyne 输入法吗？", 90.0f, 66.0f, W - 122.0f, 28.0f, 17.0f, P.ink, true);
             std::wstring sub = L"版本 " + (app->versionStr.empty() ? Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING) : app->versionStr);
-            DrawTextBox(g, sub, 94.0f, 98.0f, W - 126.0f, 20.0f, 12.0f, kMuted);
+            DrawTextBox(g, sub, 90.0f, 95.0f, W - 122.0f, 20.0f, 12.0f, P.muted);
 
-            FillRound(g, 32.0f, 136.0f, W - 64.0f, 108.0f, 10.0f, kCard);
-            StrokeRound(g, 32.0f, 136.0f, W - 64.0f, 108.0f, 10.0f, kBorder, 1.0f);
-            DrawTextBox(g, L"将移除安装目录：" + app->installDir, 46.0f, 148.0f, W - 92.0f, 22.0f, 12.0f, kInk);
-            DrawTextBox(g, L"同时清理系统输入法列表、32/64 位注册项、快捷方式与开机自启。", 46.0f, 176.0f, W - 92.0f, 22.0f, 12.0f, kMuted);
-            DrawTextBox(g, L"您的个人配置、学习词库与剪贴板历史默认保留，不会丢失。", 46.0f, 204.0f, W - 92.0f, 22.0f, 12.0f, kSkyText);
+            FillRound(g, 30.0f, 132.0f, W - 60.0f, 108.0f, 10.0f, P.card);
+            StrokeRound(g, 30.5f, 132.5f, W - 61.0f, 107.0f, 10.0f, P.line, 1.0f);
+            DrawTextBox(g, L"将移除安装目录：" + app->installDir, 44.0f, 144.0f, W - 88.0f, 22.0f, 12.0f, P.ink);
+            DrawTextBox(g, L"同时清理系统输入法列表、32/64 位注册项、快捷方式与开机自启。", 44.0f, 172.0f, W - 88.0f, 22.0f, 12.0f, P.muted);
+            DrawTextBox(g, L"您的个人配置、学习词库与剪贴板历史默认保留，不会丢失。", 44.0f, 200.0f, W - 88.0f, 22.0f, 12.0f, P.accentText);
 
-            float ckY = 266.0f;
-            DrawCheckbox(g, 36.0f, ckY + 3.0f, 16.0f, app->purgeUserData, app->hoverId == IdCheckPurge);
-            DrawTextBox(g, L"同时清除个人配置、学习词库与剪贴板历史（不可恢复）", 60.0f, ckY, W - 96.0f, 22.0f, 12.5f, app->purgeUserData ? kDangerHov : kInk);
-            app->hits.push_back({ ScaleRect(32.0f, ckY - 2.0f, W - 64.0f, 26.0f, s), IdCheckPurge });
+            float ckY = 260.0f;
+            DrawCheckbox(g, 34.0f, ckY + 3.0f, 16.0f, app->purgeUserData, app->hoverId == IdCheckPurge, P);
+            DrawTextBox(g, L"同时清除个人配置、学习词库与剪贴板历史（不可恢复）", 58.0f, ckY, W - 92.0f, 22.0f, 12.5f, app->purgeUserData ? P.danger : P.ink);
+            app->hits.push_back({ ScaleRect(30.0f, ckY - 2.0f, W - 60.0f, 26.0f, s), IdCheckPurge });
 
-            DrawButton(g, app->hits, s, L"取消", W - 266.0f, H - 62.0f, 104.0f, 38.0f, IdCancel, app->hoverId, app->pressId);
-            DrawButton(g, app->hits, s, L"开始卸载", W - 150.0f, H - 62.0f, 118.0f, 38.0f, IdStartUninstall, app->hoverId, app->pressId, false, true);
+            Gdiplus::SolidBrush footBr(C(P.footBg));
+            g.FillRectangle(&footBr, 1.0f, H - 64.0f, W - 2.0f, 63.0f);
+            g.DrawLine(&rulePen, 1.0f, H - 64.0f, W - 1.0f, H - 64.0f);
+            DrawButton(g, app->hits, s, P, L"取消", W - 252.0f, H - 51.0f, 96.0f, 36.0f, IdCancel, app->hoverId, app->pressId);
+            DrawButton(g, app->hits, s, P, L"开始卸载", W - 144.0f, H - 51.0f, 114.0f, 36.0f, IdStartUninstall, app->hoverId, app->pressId, false, true);
         } else if (app->page == PageProgress) {
             int pct = 0;
             std::wstring st;
@@ -218,37 +221,39 @@ void PaintUninstaller(UninstApp* app, HDC targetDc) {
                 pct = app->percent;
                 st = app->status;
             }
-            DrawTextBox(g, L"正在卸载 Mnemosyne 输入法…", 36.0f, 92.0f, W - 72.0f, 30.0f, 18.0f, kInk, true, Gdiplus::StringAlignmentCenter);
-            float barX = 44.0f, barY = 158.0f, barW = W - 88.0f, barH = 12.0f;
-            FillRound(g, barX, barY, barW, barH, 6.0f, kTrack);
+            DrawTextBox(g, L"正在卸载 Mnemosyne 输入法…", 36.0f, 90.0f, W - 72.0f, 30.0f, 18.0f, P.ink, true, Gdiplus::StringAlignmentCenter);
+            float barX = 44.0f, barY = 154.0f, barW = W - 88.0f, barH = 10.0f;
+            FillRound(g, barX, barY, barW, barH, 5.0f, P.track);
             float fillW = barW * (std::max)(0, (std::min)(100, pct)) / 100.0f;
-            if (fillW > 2.0f) FillRoundHelios(g, barX, barY, (std::max)(12.0f, fillW), barH, 6.0f, 1.0f);
-            DrawTextBox(g, st, barX, barY + 22.0f, barW - 52.0f, 22.0f, 12.0f, kInk);
-            DrawTextBox(g, std::to_wstring(pct) + L"%", barX + barW - 48.0f, barY + 22.0f, 48.0f, 22.0f, 12.0f, kSkyText, true, Gdiplus::StringAlignmentFar);
-            DrawTextBox(g, L"卸载过程不会强制关闭您的工作软件，请稍候…", barX, 232.0f, barW, 22.0f, 11.5f, kMuted);
+            if (fillW > 2.0f) FillRound(g, barX, barY, (std::max)(10.0f, fillW), barH, 5.0f, P.accent);
+            DrawTextBox(g, st, barX, barY + 20.0f, barW - 52.0f, 22.0f, 12.0f, P.ink);
+            DrawTextBox(g, std::to_wstring(pct) + L"%", barX + barW - 48.0f, barY + 20.0f, 48.0f, 22.0f, 12.0f, P.accentText, true, Gdiplus::StringAlignmentFar);
+            DrawTextBox(g, L"卸载过程不会强制关闭您的工作软件，请稍候…", barX, 226.0f, barW, 22.0f, 11.5f, P.muted);
         } else {
             UninstallResult res;
             { std::lock_guard<std::mutex> lk(app->mu); res = app->result; }
-            DrawGlowOrb(g, W * 0.5f, 94.0f, 42.0f, 139, 92, 246, 70);
-            FillRoundHelios(g, (W - 48.0f) * 0.5f, 70.0f, 48.0f, 48.0f, 24.0f, 1.0f);
+            FillRound(g, (W - 46.0f) * 0.5f, 68.0f, 46.0f, 46.0f, 23.0f, P.accent);
             {
-                Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 3.0f);
+                Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 2.8f);
                 ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
                 ck.SetLineJoin(Gdiplus::LineJoinRound);
                 float cx = W * 0.5f;
-                g.DrawLine(&ck, cx - 10.0f, 95.0f, cx - 3.0f, 102.0f);
-                g.DrawLine(&ck, cx - 3.0f, 102.0f, cx + 11.0f, 87.0f);
+                g.DrawLine(&ck, cx - 9.5f, 92.0f, cx - 3.0f, 98.5f);
+                g.DrawLine(&ck, cx - 3.0f, 98.5f, cx + 10.5f, 84.5f);
             }
-            DrawTextBox(g, L"Mnemosyne 输入法已卸载完成", 32.0f, 130.0f, W - 64.0f, 30.0f, 18.5f, kInk, true, Gdiplus::StringAlignmentCenter);
-            FillRound(g, 32.0f, 174.0f, W - 64.0f, 96.0f, 10.0f, kCard);
-            StrokeRound(g, 32.0f, 174.0f, W - 64.0f, 96.0f, 10.0f, kBorder, 1.0f);
+            DrawTextBox(g, L"Mnemosyne 输入法已卸载完成", 32.0f, 126.0f, W - 64.0f, 30.0f, 18.0f, P.ink, true, Gdiplus::StringAlignmentCenter);
+            FillRound(g, 30.0f, 168.0f, W - 60.0f, 96.0f, 10.0f, P.card);
+            StrokeRound(g, 30.5f, 168.5f, W - 61.0f, 95.0f, 10.0f, P.line, 1.0f);
             DrawTextBox(g, res.purgedUserData ? L"个人配置、学习词库与剪贴板历史已一并清除。" : L"个人配置与学习词库已保留在 %LOCALAPPDATA%\\MMfreeIME。",
-                        48.0f, 188.0f, W - 96.0f, 22.0f, 12.0f, kInk);
+                        46.0f, 182.0f, W - 92.0f, 22.0f, 12.0f, P.ink);
             DrawTextBox(g, res.scheduledReboot ? L"提示：部分文件正被已打开的应用占用，将在下次重启后自动清理完毕。" : L"全部系统注册项、快捷方式与程序文件已安全清理。",
-                        48.0f, 220.0f, W - 96.0f, 36.0f, 12.0f, res.scheduledReboot ? kWarnInk : kMuted,
+                        46.0f, 214.0f, W - 92.0f, 36.0f, 12.0f, res.scheduledReboot ? P.warnInk : P.muted,
                         false, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
 
-            DrawButton(g, app->hits, s, L"完成", W - 152.0f, H - 60.0f, 120.0f, 38.0f, IdFinish, app->hoverId, app->pressId, true);
+            Gdiplus::SolidBrush footBr(C(P.footBg));
+            g.FillRectangle(&footBr, 1.0f, H - 64.0f, W - 2.0f, 63.0f);
+            g.DrawLine(&rulePen, 1.0f, H - 64.0f, W - 1.0f, H - 64.0f);
+            DrawButton(g, app->hits, s, P, L"完成", W - 144.0f, H - 51.0f, 114.0f, 36.0f, IdFinish, app->hoverId, app->pressId, true);
         }
     }
 
@@ -262,7 +267,7 @@ LRESULT CALLBACK UninstWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     UninstApp* app = g_uapp;
     switch (msg) {
     case WM_CREATE: {
-        ApplyDarkWindowFrame(hwnd);
+        ApplyWindowFrame(hwnd, app->darkTheme);
         return 0;
     }
     case WM_NCHITTEST: {
@@ -304,7 +309,11 @@ LRESULT CALLBACK UninstWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, FALSE);
             if (HitTest(app->hits, pt) == p) {
                 if (p == IdMinimize) ShowWindow(hwnd, SW_MINIMIZE);
-                else if (p == IdClose || p == IdCancel || p == IdFinish) {
+                else if (p == IdToggleTheme) {
+                    app->darkTheme = !app->darkTheme;
+                    ApplyWindowFrame(hwnd, app->darkTheme);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (p == IdClose || p == IdCancel || p == IdFinish) {
                     if (!app->running) DestroyWindow(hwnd);
                 } else if (p == IdCheckPurge) {
                     app->purgeUserData = !app->purgeUserData;
@@ -368,6 +377,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     bool isWorker = false, silent = false, purge = false;
     std::wstring explicitDir, previewState, previewPng;
+    int previewThemeOverride = -1;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
@@ -376,6 +386,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             else if (_wcsicmp(argv[i], L"/silent") == 0) silent = true;
             else if (_wcsicmp(argv[i], L"/purge") == 0) purge = true;
             else if (_wcsicmp(argv[i], L"/preview-shot") == 0 && i + 2 < argc) { previewState = argv[++i]; previewPng = argv[++i]; }
+            else if (_wcsicmp(argv[i], L"/theme") == 0 && i + 1 < argc) {
+                const wchar_t* tv = argv[++i];
+                if (_wcsicmp(tv, L"dark") == 0 || _wcsicmp(tv, L"1") == 0) previewThemeOverride = 1;
+                else previewThemeOverride = 0;
+            }
         }
         LocalFree(argv);
     }
@@ -425,6 +440,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     UninstApp app;
     g_uapp = &app;
     app.previewMode = !previewState.empty();
+    app.darkTheme = (previewThemeOverride == 0 || previewThemeOverride == 1)
+                        ? (previewThemeOverride == 1)
+                        : (!app.previewMode && ReadSavedDarkTheme(userDataDir));
     if (!app.previewMode) {
         app.installDir = targetDir.empty() ? DefaultProgramFilesDir() : targetDir;
         app.versionStr = existing.installedVersion;
@@ -457,6 +475,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                CW_USEDEFAULT, CW_USEDEFAULT, 500, 388,
                                nullptr, nullptr, hInst, nullptr);
     if (!app.hwnd) {
+        app.logo.Reset();
         Gdiplus::GdiplusShutdown(gdipToken);
         CoUninitialize();
         return 1;
@@ -479,6 +498,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
     }
 
+    app.logo.Reset();
     Gdiplus::GdiplusShutdown(gdipToken);
     CoUninitialize();
     return 0;

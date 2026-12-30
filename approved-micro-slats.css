@@ -7,7 +7,7 @@ body.lab-composed .ime-card[data-look="micro-slats"]{border:none!important;borde
 .ime-card[data-look="micro-slats"] .cand-item.active{color:#fff!important;text-shadow:0 0 14px rgba(168,85,247,.9),0 0 24px rgba(192,132,252,.6)!important}
 .ime-card[data-look="micro-slats"] .cand-item.active .cand-idx{color:#fff!important;opacity:1;text-shadow:0 0 10px rgba(168,85,247,.9)!important}
 .ime-card[data-look="micro-slats"] .lab-pill{border-radius:9px!important;background:transparent!important;border:1.5px solid rgba(216,180,254,.88)!important;box-shadow:0 0 14px rgba(168,85,247,.35)!important;backdrop-filter:none!important;box-sizing:border-box;z-index:1}
-.micro-slats-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:.94}
+.micro-slats-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:.94;border-radius:inherit;overflow:hidden}.micro-slats-canvas canvas{border-radius:inherit}
 .ime-card[data-look="micro-slats"] #cand-pager{position:relative;z-index:2;color:rgba(233,213,255,.7)!important}
 
 .ime-card[data-look="micro-slats"] .cand-word{color:#fff!important;text-shadow:0 1px 2px #08070e,0 0 4px #08070e,0 0 7px #08070e!important}.ime-card[data-look="micro-slats"] .cand-idx{color:#e6cdfb!important;opacity:1!important;text-shadow:0 1px 2px #08070e,0 0 4px #08070e!important}.ime-card[data-look="micro-slats"] .cand-item.active{text-shadow:none!important}.ime-card[data-look="micro-slats"] .cand-item.active .cand-word{font-weight:650!important}

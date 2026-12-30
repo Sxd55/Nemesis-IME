@@ -1,6 +1,7 @@
 // CandidateWindow.cpp - 候选窗：多风格主题 + 全动效（物理弹簧滑动/平滑淡入/弹性宽度/翻页微滑）+ GDI+ 亚像素抗锯齿 + 内存双缓冲
 #include "CandidateWindow.h"
 
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -37,7 +38,7 @@ static void EnablePerMonitorDpiAware() {
     }
 }
 
-static float GetCurrentDpiScaleFor(HWND hwnd = nullptr, int screenX = -1, int screenY = -1) {
+static float GetCurrentDpiScaleFor(HWND hwnd = nullptr, int screenX = INT_MIN, int screenY = INT_MIN) {
     EnablePerMonitorDpiAware();
     HMODULE hUser = GetModuleHandleW(L"user32.dll");
 
@@ -52,9 +53,9 @@ static float GetCurrentDpiScaleFor(HWND hwnd = nullptr, int screenX = -1, int sc
             }
         }
     }
-    // 从屏幕坐标精准获取当前显示器的真实物理 DPI
+    // 从屏幕坐标精准获取当前显示器的真实物理 DPI（支持多屏负坐标显示器）
     POINT pt;
-    if (screenX >= 0 && screenY >= 0) {
+    if (screenX != INT_MIN && screenY != INT_MIN) {
         pt.x = screenX;
         pt.y = screenY;
     } else {
@@ -1082,7 +1083,7 @@ void ReloadConfigFromIni() {
             g_animEnabled = (v == "1" || v == "true" || v == "on");
         } else if (k == "style") {
             int val = std::atoi(v.c_str());
-            if (val >= 0 && val <= 34) g_uiStyle = (UIStyle)val;
+            if (val >= 0 && val <= 35) g_uiStyle = (UIStyle)val;
         } else if (k == "theme") {
             int val = std::atoi(v.c_str());
             if (val >= 0 && val <= 2) g_themeMode = (ThemeMode)val;
@@ -1310,11 +1311,10 @@ LRESULT CALLBACK CandidateWindow::_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 return 0;
             }
             HWND hWeb = FindWindowW(L"MMfreeWebUICandClass", nullptr);
-            if (hWeb != nullptr) {
+            if (hWeb != nullptr && self->_SendWebUIShow(hWeb, self->_pendingCaret)) {
                 KillTimer(hwnd, kTimerWebUIRetry);
                 self->_pendingWebShow = false;
                 self->_pendingWebRetries = 0;
-                self->_SendWebUIShow(hWeb, self->_pendingCaret);
                 return 0;
             }
             if (--self->_pendingWebRetries <= 0) {
@@ -2355,7 +2355,11 @@ bool CandidateWindow::_SendWebUIShow(HWND hWebUI, const RECT& caret)
     cds.dwData = 1; // SHOW
     cds.cbData = (DWORD)((payload.size() + 1) * sizeof(wchar_t));
     cds.lpData = (void*)payload.c_str();
-    SendMessageW(hWebUI, WM_COPYDATA, (WPARAM)_hwnd, (LPARAM)&cds);
+    DWORD_PTR sendResult = 0;
+    if (!SendMessageTimeoutW(hWebUI, WM_COPYDATA, (WPARAM)_hwnd, (LPARAM)&cds,
+                             SMTO_ABORTIFHUNG | SMTO_NORMAL, 200, &sendResult)) {
+        return false;
+    }
 
     if (_hwnd && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) {
         ShowWindow(_hwnd, SW_HIDE);
@@ -2419,13 +2423,12 @@ void CandidateWindow::Show(HWND owner, const RECT& caret, const CandSpec& spec)
         }
     }
 
-    if (hWebUI != nullptr) {
+    if (hWebUI != nullptr && _SendWebUIShow(hWebUI, caret)) {
         if (_pendingWebShow && _hwnd && IsWindow(_hwnd)) {
             KillTimer(_hwnd, kTimerWebUIRetry);
         }
         _pendingWebShow = false;
         _pendingWebRetries = 0;
-        _SendWebUIShow(hWebUI, caret);
         return;
     }
 
@@ -2459,7 +2462,9 @@ void CandidateWindow::Hide()
         cds.dwData = 2; // HIDE
         cds.cbData = 0;
         cds.lpData = nullptr;
-        SendMessageW(hWebUI, WM_COPYDATA, (WPARAM)_hwnd, (LPARAM)&cds);
+        DWORD_PTR hideResult = 0;
+        SendMessageTimeoutW(hWebUI, WM_COPYDATA, (WPARAM)_hwnd, (LPARAM)&cds,
+                            SMTO_ABORTIFHUNG | SMTO_NORMAL, 150, &hideResult);
     }
 
     if (_hwnd != nullptr && IsWindowVisible(_hwnd)) {

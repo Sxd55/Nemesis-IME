@@ -28,6 +28,7 @@ enum Page { PageHome = 0, PageProgress = 1, PageFinish = 2 };
 enum CtrlId {
     IdClose = 101,
     IdMinimize = 102,
+    IdToggleTheme = 103,
     IdInstallNow = 201,
     IdToggleCustom = 202,
     IdBrowse = 203,
@@ -59,9 +60,11 @@ struct AppState {
     HWND hwnd = nullptr;
     HWND editPath = nullptr;
     HFONT editFont = nullptr;
-    HBRUSH editBgBrush = nullptr;
+    HBRUSH editBgLight = nullptr;
+    HBRUSH editBgDark = nullptr;
     float scale = 1.0f;
     BrandLogoCache logo;
+    bool darkTheme = false; // false=A 极光玉白（默认）, true=B 极光静曜
 
     Page page = PageHome;
     bool customExpanded = false;
@@ -344,6 +347,7 @@ void PaintInstaller(AppState* app, HDC targetDc) {
     const float s = app->scale;
     const float W = static_cast<float>(pw) / s;
     const float H = static_cast<float>(ph) / s;
+    const UiPalette& P = GetPalette(app->darkTheme);
 
     HDC memDc = CreateCompatibleDC(targetDc);
     HBITMAP bmp = CreateCompatibleBitmap(targetDc, pw, ph);
@@ -358,98 +362,93 @@ void PaintInstaller(AppState* app, HDC targetDc) {
 
         app->hits.clear();
 
-        // Helios Obsidian 背景、径向极光与外边框
-        DrawWindowBackdrop(g, W, H);
+        // 纯平克制底色与 1px 细边框（对齐右键 UI 语言，零光晕零渐变）
+        DrawWindowBackdrop(g, W, H, P);
 
         // 顶栏（可拖拽）
-        if (auto* logoBmp = app->logo.Get()) {
-            g.DrawImage(logoBmp, Gdiplus::RectF(20.0f, 13.0f, 20.0f, 20.0f));
-        }
-        DrawTextBox(g, L"Mnemosyne 安装程序", 47.0f, 8.0f, 155.0f, 30.0f, 12.5f, kInk, true);
-        DrawTextBox(g, L"v" + Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING), 204.0f, 8.0f, 130.0f, 30.0f, 11.5f, kMuted);
+        DrawBrandIcon(g, app->logo.Get(), 20.0f, 13.0f, 20.0f);
+        DrawTextBox(g, L"Mnemosyne 安装程序", 47.0f, 8.0f, 155.0f, 30.0f, 12.5f, P.ink, true);
+        DrawTextBox(g, L"v" + Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING), 204.0f, 8.0f, 126.0f, 30.0f, 11.5f, P.muted);
 
-        DrawButton(g, app->hits, s, L"−", W - 82.0f, 9.0f, 32.0f, 28.0f, IdMinimize, app->hoverId, app->pressId, false, false, true, 14.0f);
+        DrawButton(g, app->hits, s, P, app->darkTheme ? L"玉白" : L"静曜", W - 134.0f, 9.0f, 46.0f, 28.0f,
+                   IdToggleTheme, app->hoverId, app->pressId, false, false, true, 11.5f, true, false);
+        DrawButton(g, app->hits, s, P, L"−", W - 82.0f, 9.0f, 32.0f, 28.0f, IdMinimize, app->hoverId, app->pressId, false, false, true, 14.0f);
         bool canClose = !app->installing;
-        DrawButton(g, app->hits, s, L"×", W - 44.0f, 9.0f, 32.0f, 28.0f, IdClose, app->hoverId, app->pressId, false, false, canClose, 14.0f);
+        DrawButton(g, app->hits, s, P, L"×", W - 44.0f, 9.0f, 32.0f, 28.0f, IdClose, app->hoverId, app->pressId, false, false, canClose, 14.0f, false, true);
 
-        Gdiplus::Pen rulePen(C(kRule), 1.0f);
+        Gdiplus::Pen rulePen(C(P.line), 1.0f);
         g.DrawLine(&rulePen, 1.0f, 45.0f, W - 1.0f, 45.0f);
-        DrawAuroraTopEdge(g, W, 2.0f);
 
         if (app->page == PageHome) {
-            // 居中品牌主视觉区（柔光极光光环呼应 D02 赫利孔极光液）
-            DrawGlowOrb(g, W * 0.5f, 96.0f, 66.0f, 139, 92, 246, 72);
-            DrawGlowOrb(g, W * 0.5f + 16.0f, 102.0f, 44.0f, 56, 189, 248, 48);
-            if (auto* logoBmp = app->logo.Get()) {
-                g.DrawImage(logoBmp, Gdiplus::RectF((W - 60.0f) * 0.5f, 66.0f, 60.0f, 60.0f));
-            }
-            DrawTextBox(g, L"Mnemosyne 输入法", 32.0f, 134.0f, W - 64.0f, 34.0f, 22.0f, kInk, true, Gdiplus::StringAlignmentCenter);
-            DrawTextBox(g, L"现代双架构中文拼音输入法 · 支持 32/64 位与 Win11 现代应用", 32.0f, 168.0f, W - 64.0f, 22.0f, 12.0f, kMuted, false, Gdiplus::StringAlignmentCenter);
+            // 居中品牌主视觉区（清爽平实，零光环杂光）
+            DrawBrandIcon(g, app->logo.Get(), (W - 56.0f) * 0.5f, 66.0f, 56.0f);
+            DrawTextBox(g, L"Mnemosyne 输入法", 32.0f, 130.0f, W - 64.0f, 34.0f, 21.0f, P.ink, true, Gdiplus::StringAlignmentCenter);
+            DrawTextBox(g, L"现代双架构中文拼音输入法 · 支持 32/64 位与 Win11 现代应用", 32.0f, 165.0f, W - 64.0f, 22.0f, 12.0f, P.muted, false, Gdiplus::StringAlignmentCenter);
 
-            float y = 202.0f;
+            float y = 200.0f;
             if (app->existing.found) {
-                FillRound(g, 56.0f, y, W - 112.0f, 30.0f, 15.0f, kInfoBg);
-                StrokeRound(g, 56.0f, y, W - 112.0f, 30.0f, 15.0f, kAccentDn, 1.0f, 130);
+                FillRound(g, 56.0f, y, W - 112.0f, 30.0f, 8.0f, P.accentSoft);
+                StrokeRound(g, 56.5f, y + 0.5f, W - 113.0f, 29.0f, 8.0f, P.outerBorder, 1.0f);
                 std::wstring badge = app->existing.isLegacyAppData
                     ? L"检测到旧版安装，将平滑升级并保留全部配置与词库"
                     : L"检测到已安装版本，将直接覆盖升级并保留个人数据";
-                DrawTextBox(g, badge, 66.0f, y, W - 132.0f, 30.0f, 11.5f, kVioletTxt, false, Gdiplus::StringAlignmentCenter);
+                DrawTextBox(g, badge, 66.0f, y, W - 132.0f, 30.0f, 11.5f, P.accentText, true, Gdiplus::StringAlignmentCenter);
                 y += 42.0f;
             } else {
                 y += 12.0f;
             }
 
-            // 主按钮：立即安装 / 立即升级
+            // 主按钮：单色实心主按钮（立即安装 / 立即升级）
             std::wstring cta = app->existing.found ? L"立即升级" : L"立即安装";
-            DrawButton(g, app->hits, s, cta, (W - 224.0f) * 0.5f, y, 224.0f, 44.0f,
-                       IdInstallNow, app->hoverId, app->pressId, true, false, app->pathValid, 15.0f);
+            DrawButton(g, app->hits, s, P, cta, (W - 224.0f) * 0.5f, y, 224.0f, 42.0f,
+                       IdInstallNow, app->hoverId, app->pressId, true, false, app->pathValid, 14.5f);
             y += 56.0f;
 
             // 安装位置预览 + 展开/收起按钮
             std::wstring dirLine = L"安装位置：" + app->installDir;
-            DrawTextBox(g, dirLine, 34.0f, y, W - 166.0f, 26.0f, 12.0f, kMuted);
+            DrawTextBox(g, dirLine, 34.0f, y, W - 166.0f, 26.0f, 12.0f, P.muted);
             std::wstring toggleTxt = app->customExpanded ? L"收起选项 ▴" : L"自定义选项 ▾";
-            COLORREF toggleClr = (app->hoverId == IdToggleCustom) ? kVioletTxt : kSkyText;
+            COLORREF toggleClr = (app->hoverId == IdToggleCustom) ? P.accentHov : P.accentText;
             DrawTextBox(g, toggleTxt, W - 128.0f, y, 96.0f, 26.0f, 12.0f, toggleClr, true, Gdiplus::StringAlignmentFar);
             app->hits.push_back({ ScaleRect(W - 132.0f, y - 2.0f, 104.0f, 30.0f, s), IdToggleCustom });
 
             if (app->customExpanded) {
                 float cardY = app->CustomCardTop();
                 float cardH = 212.0f;
-                FillRound(g, 28.0f, cardY, W - 56.0f, cardH, 10.0f, kCard);
-                StrokeRound(g, 28.0f, cardY, W - 56.0f, cardH, 10.0f, kBorder, 1.0f);
+                FillRound(g, 28.0f, cardY, W - 56.0f, cardH, 10.0f, P.card);
+                StrokeRound(g, 28.5f, cardY + 0.5f, W - 57.0f, cardH - 1.0f, 10.0f, P.line, 1.0f);
 
-                DrawTextBox(g, L"目标安装目录", 44.0f, cardY + 12.0f, 140.0f, 20.0f, 12.0f, kInk, true);
+                DrawTextBox(g, L"目标安装目录", 44.0f, cardY + 12.0f, 140.0f, 20.0f, 12.0f, P.ink, true);
                 DrawTextBox(g, app->spaceInfo, 184.0f, cardY + 12.0f, W - 228.0f, 20.0f, 11.5f,
-                            app->pathValid ? kMuted : kDangerHov, false, Gdiplus::StringAlignmentFar);
+                            app->pathValid ? P.muted : P.danger, false, Gdiplus::StringAlignmentFar);
 
                 // 路径输入框视觉外框（内嵌原生 Win32 EDIT 控件）
                 float boxY = cardY + 36.0f;
-                FillRound(g, 44.0f, boxY, 362.0f, 34.0f, 7.0f, kInputBg);
-                StrokeRound(g, 44.0f, boxY, 362.0f, 34.0f, 7.0f, app->pathValid ? kBorder : kDanger, 1.2f);
-                DrawButton(g, app->hits, s, L"浏览…", 414.0f, boxY, 82.0f, 34.0f,
-                           IdBrowse, app->hoverId, app->pressId, false, false, true, 12.5f);
+                FillRound(g, 44.0f, boxY, 362.0f, 34.0f, 7.0f, P.inputBg);
+                StrokeRound(g, 44.5f, boxY + 0.5f, 361.0f, 33.0f, 7.0f, app->pathValid ? P.line : P.danger, 1.0f);
+                DrawButton(g, app->hits, s, P, L"浏览…", 414.0f, boxY, 82.0f, 34.0f,
+                           IdBrowse, app->hoverId, app->pressId, false, false, true, 12.5f, true);
 
                 if (!app->pathValid && !app->pathError.empty()) {
-                    DrawTextBox(g, app->pathError, 44.0f, boxY + 37.0f, W - 88.0f, 18.0f, 11.0f, kDangerHov);
+                    DrawTextBox(g, app->pathError, 44.0f, boxY + 37.0f, W - 88.0f, 18.0f, 11.0f, P.danger);
                 } else {
-                    DrawTextBox(g, L"个人配置、词库与剪贴板历史统一留在 %LOCALAPPDATA%\\MMfreeIME", 44.0f, boxY + 37.0f, W - 88.0f, 18.0f, 11.0f, kMuted);
+                    DrawTextBox(g, L"个人配置、词库与剪贴板历史统一留在 %LOCALAPPDATA%\\MMfreeIME", 44.0f, boxY + 37.0f, W - 88.0f, 18.0f, 11.0f, P.muted);
                 }
 
                 // 复选框 1：开机静默启动候选窗与剪贴板
                 float ck1Y = cardY + 104.0f;
-                DrawCheckbox(g, 44.0f, ck1Y + 2.0f, 16.0f, app->autoStart, app->hoverId == IdCheckAutoStart);
-                DrawTextBox(g, L"开机静默启动候选窗与剪贴板服务（推荐，确保现代应用首次打字即出框）", 68.0f, ck1Y, W - 112.0f, 22.0f, 12.0f, kInk);
+                DrawCheckbox(g, 44.0f, ck1Y + 2.0f, 16.0f, app->autoStart, app->hoverId == IdCheckAutoStart, P);
+                DrawTextBox(g, L"开机静默启动候选窗与剪贴板服务（推荐，确保现代应用首次打字即出框）", 68.0f, ck1Y, W - 112.0f, 22.0f, 12.0f, P.ink);
                 app->hits.push_back({ ScaleRect(40.0f, ck1Y - 2.0f, W - 80.0f, 26.0f, s), IdCheckAutoStart });
 
                 // 复选框 2：创建桌面快捷方式
                 float ck2Y = cardY + 138.0f;
-                DrawCheckbox(g, 44.0f, ck2Y + 2.0f, 16.0f, app->createDesktopLnk, app->hoverId == IdCheckDesktop);
-                DrawTextBox(g, L"在桌面创建「Mnemosyne 设置中心」快捷方式", 68.0f, ck2Y, W - 112.0f, 22.0f, 12.0f, kInk);
+                DrawCheckbox(g, 44.0f, ck2Y + 2.0f, 16.0f, app->createDesktopLnk, app->hoverId == IdCheckDesktop, P);
+                DrawTextBox(g, L"在桌面创建「Mnemosyne 设置中心」快捷方式", 68.0f, ck2Y, W - 112.0f, 22.0f, 12.0f, P.ink);
                 app->hits.push_back({ ScaleRect(40.0f, ck2Y - 2.0f, W - 80.0f, 26.0f, s), IdCheckDesktop });
 
                 // 说明底注
-                DrawTextBox(g, L"安装同时写入控制面板卸载项与开始菜单快捷方式，覆盖升级不丢失个人词库。", 44.0f, cardY + 174.0f, W - 88.0f, 22.0f, 11.0f, kMuted);
+                DrawTextBox(g, L"安装同时写入控制面板卸载项与开始菜单快捷方式，覆盖升级不丢失个人词库。", 44.0f, cardY + 174.0f, W - 88.0f, 22.0f, 11.0f, P.muted);
             }
         } else if (app->page == PageProgress) {
             ProgressSnapshot snap;
@@ -457,24 +456,22 @@ void PaintInstaller(AppState* app, HDC targetDc) {
                 std::lock_guard<std::mutex> lk(app->mu);
                 snap = app->progress;
             }
-            if (auto* logoBmp = app->logo.Get()) {
-                g.DrawImage(logoBmp, Gdiplus::RectF((W - 52.0f) * 0.5f, 74.0f, 52.0f, 52.0f));
-            }
+            DrawBrandIcon(g, app->logo.Get(), (W - 48.0f) * 0.5f, 74.0f, 48.0f);
             DrawTextBox(g, app->existing.found ? L"正在升级 Mnemosyne 输入法…" : L"正在安装 Mnemosyne 输入法…",
-                        36.0f, 138.0f, W - 72.0f, 30.0f, 19.0f, kInk, true, Gdiplus::StringAlignmentCenter);
+                        36.0f, 134.0f, W - 72.0f, 30.0f, 18.5f, P.ink, true, Gdiplus::StringAlignmentCenter);
 
-            // 进度条轨道与极光渐变填充
-            float barX = 48.0f, barY = 196.0f, barW = W - 96.0f, barH = 12.0f;
-            FillRound(g, barX, barY, barW, barH, 6.0f, kTrack);
+            // 进度条轨道与纯色填充
+            float barX = 48.0f, barY = 192.0f, barW = W - 96.0f, barH = 10.0f;
+            FillRound(g, barX, barY, barW, barH, 5.0f, P.track);
             float fillW = barW * (std::max)(0, (std::min)(100, snap.percent)) / 100.0f;
             if (fillW > 2.0f) {
-                FillRoundHelios(g, barX, barY, (std::max)(12.0f, fillW), barH, 6.0f, 1.0f);
+                FillRound(g, barX, barY, (std::max)(10.0f, fillW), barH, 5.0f, P.accent);
             }
-            DrawTextBox(g, snap.status, barX, barY + 22.0f, barW - 56.0f, 22.0f, 12.0f, kInk);
-            DrawTextBox(g, std::to_wstring(snap.percent) + L"%", barX + barW - 52.0f, barY + 22.0f, 52.0f, 22.0f, 12.0f, kSkyText, true, Gdiplus::StringAlignmentFar);
+            DrawTextBox(g, snap.status, barX, barY + 20.0f, barW - 56.0f, 22.0f, 12.0f, P.ink);
+            DrawTextBox(g, std::to_wstring(snap.percent) + L"%", barX + barW - 52.0f, barY + 20.0f, 52.0f, 22.0f, 12.0f, P.accentText, true, Gdiplus::StringAlignmentFar);
 
-            DrawTextBox(g, L"目标位置：" + app->installDir, barX, 266.0f, barW, 22.0f, 11.5f, kMuted);
-            DrawTextBox(g, L"安装过程不会关闭您正在使用的软件，请稍候片刻…", barX, 294.0f, barW, 22.0f, 11.5f, kMuted);
+            DrawTextBox(g, L"目标位置：" + app->installDir, barX, 260.0f, barW, 22.0f, 11.5f, P.muted);
+            DrawTextBox(g, L"安装过程不会关闭您正在使用的软件，请稍候片刻…", barX, 288.0f, barW, 22.0f, 11.5f, P.muted);
         } else {
             // 完成页（成功或失败）
             InstallOutcome out;
@@ -483,65 +480,71 @@ void PaintInstaller(AppState* app, HDC targetDc) {
                 out = app->outcome;
             }
             if (!out.ok) {
-                FillRound(g, (W - 48.0f) * 0.5f, 72.0f, 48.0f, 48.0f, 24.0f, RGB(250, 232, 231));
-                DrawTextBox(g, L"!", (W - 48.0f) * 0.5f, 72.0f, 48.0f, 48.0f, 24.0f, kDanger, true, Gdiplus::StringAlignmentCenter);
-                DrawTextBox(g, L"安装未完成", 32.0f, 130.0f, W - 64.0f, 30.0f, 19.0f, kInk, true, Gdiplus::StringAlignmentCenter);
+                FillRound(g, (W - 48.0f) * 0.5f, 70.0f, 48.0f, 48.0f, 24.0f, P.errBg);
+                DrawTextBox(g, L"!", (W - 48.0f) * 0.5f, 70.0f, 48.0f, 48.0f, 24.0f, P.danger, true, Gdiplus::StringAlignmentCenter);
+                DrawTextBox(g, L"安装未完成", 32.0f, 128.0f, W - 64.0f, 30.0f, 18.5f, P.ink, true, Gdiplus::StringAlignmentCenter);
 
-                FillRound(g, 36.0f, 174.0f, W - 72.0f, 92.0f, 10.0f, kCard);
-                StrokeRound(g, 36.0f, 174.0f, W - 72.0f, 92.0f, 10.0f, RGB(230, 190, 188), 1.0f);
-                DrawTextBox(g, out.errorMsg, 52.0f, 184.0f, W - 104.0f, 46.0f, 12.5f, kDanger, false, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
-                DrawTextBox(g, L"日志文件：" + out.logPath, 52.0f, 236.0f, W - 104.0f, 20.0f, 11.0f, kMuted);
+                FillRound(g, 36.0f, 170.0f, W - 72.0f, 92.0f, 10.0f, P.card);
+                StrokeRound(g, 36.5f, 170.5f, W - 73.0f, 91.0f, 10.0f, P.danger, 1.0f, 140);
+                DrawTextBox(g, out.errorMsg, 52.0f, 180.0f, W - 104.0f, 46.0f, 12.5f, P.danger, false, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+                DrawTextBox(g, L"日志文件：" + out.logPath, 52.0f, 232.0f, W - 104.0f, 20.0f, 11.0f, P.muted);
 
-                DrawButton(g, app->hits, s, L"查看安装日志", 36.0f, H - 64.0f, 136.0f, 38.0f, IdOpenLog, app->hoverId, app->pressId);
-                DrawButton(g, app->hits, s, L"关闭", W - 156.0f, H - 64.0f, 120.0f, 38.0f, IdClose, app->hoverId, app->pressId, true);
+                Gdiplus::SolidBrush footBr(C(P.footBg));
+                g.FillRectangle(&footBr, 1.0f, H - 64.0f, W - 2.0f, 63.0f);
+                g.DrawLine(&rulePen, 1.0f, H - 64.0f, W - 1.0f, H - 64.0f);
+                DrawButton(g, app->hits, s, P, L"查看安装日志", 32.0f, H - 51.0f, 132.0f, 36.0f, IdOpenLog, app->hoverId, app->pressId);
+                DrawButton(g, app->hits, s, P, L"关闭", W - 144.0f, H - 51.0f, 112.0f, 36.0f, IdClose, app->hoverId, app->pressId, true);
             } else {
                 float y = 66.0f;
-                // 双泉极光完成徽章
-                DrawGlowOrb(g, W * 0.5f, y + 24.0f, 44.0f, 139, 92, 246, 70);
-                FillRoundHelios(g, (W - 48.0f) * 0.5f, y, 48.0f, 48.0f, 24.0f, 1.0f);
+                // 简洁单色完成圆章（零光晕）
+                FillRound(g, (W - 46.0f) * 0.5f, y, 46.0f, 46.0f, 23.0f, P.accent);
                 {
-                    Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 3.0f);
+                    Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 2.8f);
                     ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
                     ck.SetLineJoin(Gdiplus::LineJoinRound);
                     float cx = W * 0.5f;
-                    g.DrawLine(&ck, cx - 10.0f, y + 25.0f, cx - 3.0f, y + 32.0f);
-                    g.DrawLine(&ck, cx - 3.0f, y + 32.0f, cx + 11.0f, y + 17.0f);
+                    g.DrawLine(&ck, cx - 9.5f, y + 24.0f, cx - 3.0f, y + 30.5f);
+                    g.DrawLine(&ck, cx - 3.0f, y + 30.5f, cx + 10.5f, y + 16.5f);
                 }
-                y += 58.0f;
+                y += 56.0f;
                 DrawTextBox(g, out.upgraded ? L"Mnemosyne 输入法升级完成" : L"Mnemosyne 输入法安装完成",
-                            32.0f, y, W - 64.0f, 30.0f, 19.0f, kInk, true, Gdiplus::StringAlignmentCenter);
+                            32.0f, y, W - 64.0f, 30.0f, 18.5f, P.ink, true, Gdiplus::StringAlignmentCenter);
                 y += 38.0f;
 
                 if (out.missingWebView2) {
-                    FillRound(g, 32.0f, y, W - 64.0f, 66.0f, 9.0f, kWarnBg);
-                    StrokeRound(g, 32.0f, y, W - 64.0f, 66.0f, 9.0f, kWarnBd, 1.0f);
-                    DrawTextBox(g, L"未检测到 Microsoft Edge WebView2 Runtime", 46.0f, y + 8.0f, W - 216.0f, 20.0f, 12.5f, kWarnInk, true);
-                    DrawTextBox(g, L"若缺少此微软运行库，输入法候选框将无法渲染。", 46.0f, y + 32.0f, W - 216.0f, 22.0f, 11.5f, kWarnInk);
-                    DrawButton(g, app->hits, s, L"前往官网下载", W - 160.0f, y + 15.0f, 114.0f, 34.0f,
+                    FillRound(g, 32.0f, y, W - 64.0f, 66.0f, 9.0f, P.warnBg);
+                    StrokeRound(g, 32.5f, y + 0.5f, W - 65.0f, 65.0f, 9.0f, P.warnBd, 1.0f);
+                    DrawTextBox(g, L"未检测到 Microsoft Edge WebView2 Runtime", 46.0f, y + 8.0f, W - 216.0f, 20.0f, 12.5f, P.warnInk, true);
+                    DrawTextBox(g, L"若缺少此微软运行库，输入法候选框将无法渲染。", 46.0f, y + 32.0f, W - 216.0f, 22.0f, 11.5f, P.warnInk);
+                    DrawButton(g, app->hits, s, P, L"前往官网下载", W - 160.0f, y + 15.0f, 114.0f, 34.0f,
                                IdDownloadWebView2, app->hoverId, app->pressId, true, false, true, 12.0f);
                     y += 78.0f;
                 }
 
                 // 摘要与快捷上手卡片
                 float cardH = out.needsAppRestart ? 124.0f : 100.0f;
-                FillRound(g, 32.0f, y, W - 64.0f, cardH, 10.0f, kCard);
-                StrokeRound(g, 32.0f, y, W - 64.0f, cardH, 10.0f, kBorder, 1.0f);
-                DrawTextBox(g, L"安装位置：" + out.finalDir, 48.0f, y + 12.0f, W - 96.0f, 22.0f, 12.0f, kInk);
-                DrawTextBox(g, L"切换输入法：Win + 空格   ·   中英切换：Shift   ·   剪贴板：Ctrl + Shift + V", 48.0f, y + 40.0f, W - 96.0f, 22.0f, 12.0f, kMuted);
-                DrawTextBox(g, L"新版候选窗已在后台就绪，右下角任务栏可点击 中 / 英 图标切换模式。", 48.0f, y + 66.0f, W - 96.0f, 22.0f, 11.5f, kSkyText);
+                FillRound(g, 32.0f, y, W - 64.0f, cardH, 10.0f, P.card);
+                StrokeRound(g, 32.5f, y + 0.5f, W - 65.0f, cardH - 1.0f, 10.0f, P.line, 1.0f);
+                DrawTextBox(g, L"安装位置：" + out.finalDir, 48.0f, y + 12.0f, W - 96.0f, 22.0f, 12.0f, P.ink);
+                DrawTextBox(g, L"切换输入法：Win + 空格   ·   中英切换：Shift   ·   剪贴板：Ctrl + Shift + V", 48.0f, y + 40.0f, W - 96.0f, 22.0f, 12.0f, P.muted);
+                DrawTextBox(g, L"新版候选窗已在后台就绪，右下角任务栏可点击 中 / 英 图标切换模式。", 48.0f, y + 66.0f, W - 96.0f, 22.0f, 11.5f, P.accentText);
                 if (out.needsAppRestart) {
-                    DrawTextBox(g, L"提示：部分已打开的应用仍加载着旧组件，重启对应应用后即可切换至新版。", 48.0f, y + 92.0f, W - 96.0f, 22.0f, 11.5f, kWarnInk);
+                    DrawTextBox(g, L"提示：部分已打开的应用仍加载着旧组件，重启对应应用后即可切换至新版。", 48.0f, y + 92.0f, W - 96.0f, 22.0f, 11.5f, P.warnInk);
                 }
-                y += cardH + 18.0f;
+                y += cardH + 16.0f;
 
                 // 复选框：立即打开设置中心
-                DrawCheckbox(g, 36.0f, y + 3.0f, 16.0f, app->openSettingsAfter, app->hoverId == IdCheckOpenSettings);
-                DrawTextBox(g, L"立即打开 Mnemosyne 设置中心（自定义皮肤、字号与个人词库）", 60.0f, y, W - 100.0f, 22.0f, 12.5f, kInk);
+                DrawCheckbox(g, 36.0f, y + 3.0f, 16.0f, app->openSettingsAfter, app->hoverId == IdCheckOpenSettings, P);
+                DrawTextBox(g, L"立即打开 Mnemosyne 设置中心（自定义皮肤、字号与个人词库）", 60.0f, y, W - 100.0f, 22.0f, 12.5f, P.ink);
                 app->hits.push_back({ ScaleRect(32.0f, y - 2.0f, W - 64.0f, 26.0f, s), IdCheckOpenSettings });
 
-                DrawButton(g, app->hits, s, app->autoCloseSec > 0 ? (L"立即完成 (" + std::to_wstring(app->autoCloseSec) + L"s)") : L"完成",
-                           W - 168.0f, H - 58.0f, 136.0f, 38.0f,
-                           IdFinishBtn, app->hoverId, app->pressId, true, false, true, 13.5f);
+                // 平实底栏
+                Gdiplus::SolidBrush footBr(C(P.footBg));
+                g.FillRectangle(&footBr, 1.0f, H - 62.0f, W - 2.0f, 61.0f);
+                g.DrawLine(&rulePen, 1.0f, H - 62.0f, W - 1.0f, H - 62.0f);
+                DrawButton(g, app->hits, s, P, app->autoCloseSec > 0 ? (L"立即完成 (" + std::to_wstring(app->autoCloseSec) + L"s)") : L"完成",
+                           W - 160.0f, H - 49.0f, 128.0f, 36.0f,
+                           IdFinishBtn, app->hoverId, app->pressId, true, false, true, 13.0f);
             }
         }
     }
@@ -556,6 +559,12 @@ void HandleAction(AppState* app, int id) {
     switch (id) {
     case IdMinimize:
         ShowWindow(app->hwnd, SW_MINIMIZE);
+        break;
+    case IdToggleTheme:
+        app->darkTheme = !app->darkTheme;
+        ApplyWindowFrame(app->hwnd, app->darkTheme);
+        if (app->editPath) InvalidateRect(app->editPath, nullptr, TRUE);
+        InvalidateRect(app->hwnd, nullptr, FALSE);
         break;
     case IdClose:
         if (!app->installing) DestroyWindow(app->hwnd);
@@ -631,8 +640,9 @@ LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     AppState* app = g_app;
     switch (msg) {
     case WM_CREATE: {
-        ApplyDarkWindowFrame(hwnd);
-        app->editBgBrush = CreateSolidBrush(kInputBg);
+        ApplyWindowFrame(hwnd, app->darkTheme);
+        app->editBgLight = CreateSolidBrush(GetPalette(false).inputBg);
+        app->editBgDark  = CreateSolidBrush(GetPalette(true).inputBg);
         app->editPath = CreateWindowExW(0, L"EDIT", app->installDir.c_str(),
                                         WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
                                         0, 0, 10, 10, hwnd,
@@ -642,9 +652,10 @@ LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLOREDIT: {
         HDC hdc = reinterpret_cast<HDC>(wp);
-        SetTextColor(hdc, kInk);
-        SetBkColor(hdc, kInputBg);
-        return reinterpret_cast<LRESULT>(app->editBgBrush);
+        const UiPalette& P = GetPalette(app->darkTheme);
+        SetTextColor(hdc, P.ink);
+        SetBkColor(hdc, P.inputBg);
+        return reinterpret_cast<LRESULT>(app->darkTheme ? app->editBgDark : app->editBgLight);
     }
     case WM_COMMAND: {
         if (LOWORD(wp) == IdPathEdit && HIWORD(wp) == EN_CHANGE && app->editPath) {
@@ -765,7 +776,8 @@ LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         if (app->worker.joinable()) app->worker.join();
         if (app->editFont) DeleteObject(app->editFont);
-        if (app->editBgBrush) DeleteObject(app->editBgBrush);
+        if (app->editBgLight) DeleteObject(app->editBgLight);
+        if (app->editBgDark) DeleteObject(app->editBgDark);
         PostQuitMessage(0);
         return 0;
     }
@@ -811,6 +823,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::wstring previewState, previewPng;
+    int previewThemeOverride = -1;
     bool autoUpdateMode = false;
     bool reopenSettings = false;
     if (argv) {
@@ -831,6 +844,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 previewState = argv[i + 1];
                 previewPng = argv[i + 2];
                 i += 2;
+            } else if (_wcsicmp(argv[i], L"/theme") == 0 && i + 1 < argc) {
+                const wchar_t* tv = argv[++i];
+                if (_wcsicmp(tv, L"dark") == 0 || _wcsicmp(tv, L"1") == 0) previewThemeOverride = 1;
+                else previewThemeOverride = 0;
             } else if (_wcsicmp(argv[i], L"/update") == 0) {
                 autoUpdateMode = true;
             } else if (_wcsicmp(argv[i], L"/reopen-settings") == 0) {
@@ -848,6 +865,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     g_app = &app;
     app.previewMode = !previewState.empty();
     app.autoUpdateMode = autoUpdateMode && !app.previewMode;
+    app.darkTheme = (previewThemeOverride == 0 || previewThemeOverride == 1)
+                        ? (previewThemeOverride == 1)
+                        : (!app.previewMode && ReadSavedDarkTheme(ResolveLoggedInLocalAppDataDir()));
     if (app.autoUpdateMode) {
         app.openSettingsAfter = reopenSettings;
     }
@@ -909,6 +929,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                CW_USEDEFAULT, CW_USEDEFAULT, 540, 380,
                                nullptr, nullptr, hInst, nullptr);
     if (!app.hwnd) {
+        app.logo.Reset();
         Gdiplus::GdiplusShutdown(gdipToken);
         CoUninitialize();
         return 1;
@@ -935,6 +956,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
     }
 
+    app.logo.Reset();
     Gdiplus::GdiplusShutdown(gdipToken);
     CoUninitialize();
     return 0;

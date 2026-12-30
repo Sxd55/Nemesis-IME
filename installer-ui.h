@@ -1,6 +1,8 @@
 #pragma once
-// installer-ui.h - Mnemosyne 图形安装器 / 卸载器共享 GDI+ 视觉组件（Helios Obsidian edition）
-// 100% 呼应审定「双泉 · 旋流双滴 × 赫利孔极光」与默认皮肤「D02 赫利孔极光液」，与设置中心视觉完全统一。
+// installer-ui.h - Mnemosyne 图形安装器 / 卸载器共享 GDI+ 视觉组件（2026-12-30 统一克制双主题版）
+// 100% 对齐右键菜单 (#web-menu) 与设置中心平实色阶语言，零光晕零渐变：
+//   dark == false (默认): A · 极光玉白（#F8F9FC + #4F46E5）
+//   dark == true        : B · 极光静曜（#141520 + #6366F1）
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -11,7 +13,9 @@
 #include <dwmapi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -21,39 +25,112 @@
 
 namespace nemesis_ui {
 
-// Helios Obsidian 色板（深曜极光）
-inline constexpr COLORREF kBg        = RGB(12, 11, 24);    // #0C0B18 主底色
-inline constexpr COLORREF kCard      = RGB(21, 19, 41);    // #151329 卡片底
-inline constexpr COLORREF kInputBg   = RGB(14, 13, 29);    // #0E0D1D 输入框底
-inline constexpr COLORREF kSoft      = RGB(30, 27, 54);    // #1E1B36 次级按钮
-inline constexpr COLORREF kSoftHover = RGB(39, 36, 71);    // #272447 次级悬停
-inline constexpr COLORREF kSoftDown  = RGB(48, 43, 86);    // #302B56 次级按下
-inline constexpr COLORREF kTrack     = RGB(34, 32, 63);    // #22203F 进度条轨道
-inline constexpr COLORREF kBorder    = RGB(54, 48, 88);    // #363058 淡紫边框
-inline constexpr COLORREF kRule      = RGB(40, 36, 68);    // #282444 分割线
-inline constexpr COLORREF kInk       = RGB(243, 242, 251); // #F3F2FB 主文本
-inline constexpr COLORREF kMuted     = RGB(158, 155, 192); // #9E9BC0 次文本
-inline constexpr COLORREF kAccent    = RGB(139, 92, 246);  // #8B5CF6 紫罗兰主色
-inline constexpr COLORREF kAccentHov = RGB(167, 139, 250); // #A78BFA
-inline constexpr COLORREF kAccentDn  = RGB(99, 102, 241);  // #6366F1
-inline constexpr COLORREF kSky       = RGB(56, 189, 248);  // #38BDF8 天青
-inline constexpr COLORREF kSkyText   = RGB(125, 211, 252); // #7DD3FC 浅天青字
-inline constexpr COLORREF kVioletTxt = RGB(196, 181, 253); // #C4B5FD 淡紫字
-inline constexpr COLORREF kDanger    = RGB(217, 70, 70);   // 危险红
-inline constexpr COLORREF kDangerHov = RGB(239, 83, 80);
-inline constexpr COLORREF kWarnBg    = RGB(44, 33, 18);    // 深曜暖琥珀提示底
-inline constexpr COLORREF kWarnBd    = RGB(176, 130, 34);
-inline constexpr COLORREF kWarnInk   = RGB(253, 230, 138);
-inline constexpr COLORREF kInfoBg    = RGB(24, 23, 52);    // 靛紫胶囊提示底
+struct UiPalette {
+    COLORREF bg;          // 主底色
+    COLORREF footBg;      // 底栏/侧栏浅分色
+    COLORREF card;        // 卡片与次级按钮底色
+    COLORREF cardHover;   // 次级悬停
+    COLORREF cardDown;    // 次级按下
+    COLORREF inputBg;     // 输入框底色
+    COLORREF track;       // 进度条底轨
+    COLORREF line;        // 1px 分割线与卡片细边
+    COLORREF outerBorder; // 窗口外框细边
+    COLORREF ink;         // 主文本
+    COLORREF muted;       // 次文本
+    COLORREF accent;      // 单色实心主色
+    COLORREF accentHov;   // 主按钮悬停
+    COLORREF accentDn;    // 主按钮按下
+    COLORREF accentText;  // 强调文本
+    COLORREF accentSoft;  // 淡色徽章底
+    COLORREF danger;      // 卸载危险红
+    COLORREF dangerHov;
+    COLORREF dangerDn;
+    COLORREF warnBg;      // 琥珀提示底
+    COLORREF warnBd;
+    COLORREF warnInk;
+    COLORREF errBg;       // 失败徽章底
+    COLORREF disabledBg;
+};
+
+inline const UiPalette& GetPalette(bool dark) {
+    // A · 极光玉白（浅 · 默认）
+    static const UiPalette kLight{
+        RGB(248, 249, 252), // #F8F9FC bg
+        RGB(241, 243, 249), // #F1F3F9 footBg
+        RGB(236, 239, 247), // #ECEFF7 card
+        RGB(227, 231, 243), // #E3E7F3 cardHover
+        RGB(217, 223, 238), // #D9DFEE cardDown
+        RGB(255, 255, 255), // #FFFFFF inputBg
+        RGB(221, 226, 239), // #DDE2EF track
+        RGB(213, 220, 233), // #D5DCE9 line
+        RGB(199, 203, 227), // #C7CBE3 outerBorder
+        RGB(26,  30,  46),  // #1A1E2E ink
+        RGB(91,  98,  122), // #5B627A muted
+        RGB(79,  70,  229), // #4F46E5 accent
+        RGB(67,  56,  202), // #4338CA accentHov
+        RGB(55,  48,  163), // #3730A3 accentDn
+        RGB(67,  56,  202), // #4338CA accentText
+        RGB(235, 238, 254), // #EBEEFE accentSoft
+        RGB(220, 38,  38),  // #DC2626 danger
+        RGB(185, 28,  28),  // #B91C1C dangerHov
+        RGB(153, 27,  27),  // #991B1B dangerDn
+        RGB(254, 249, 236), // #FEF9EC warnBg
+        RGB(229, 198, 117), // #E5C675 warnBd
+        RGB(122, 84,  8),   // #7A5408 warnInk
+        RGB(254, 226, 226), // errBg
+        RGB(239, 241, 246)  // disabledBg
+    };
+    // B · 极光静曜（深 · 纯哑光零光晕）
+    static const UiPalette kDark{
+        RGB(20,  21,  32),  // #141520 bg
+        RGB(16,  17,  26),  // #10111A footBg
+        RGB(28,  30,  44),  // #1C1E2C card
+        RGB(36,  39,  56),  // #242738 cardHover
+        RGB(44,  48,  70),  // #2C3046 cardDown
+        RGB(15,  16,  25),  // #0F1019 inputBg
+        RGB(38,  41,  61),  // #26293D track
+        RGB(43,  46,  67),  // #2B2E43 line
+        RGB(47,  51,  77),  // #2F334D outerBorder
+        RGB(238, 240, 250), // #EEF0FA ink
+        RGB(147, 152, 180), // #9398B4 muted
+        RGB(99,  102, 241), // #6366F1 accent
+        RGB(116, 119, 246), // #7477F6 accentHov
+        RGB(82,  85,  220), // #5255DC accentDn
+        RGB(165, 180, 252), // #A5B4FC accentText
+        RGB(34,  36,  70),  // #222446 accentSoft
+        RGB(220, 76,  76),  // #DC4C4C danger
+        RGB(229, 93,  93),  // #E55D5D dangerHov
+        RGB(194, 59,  59),  // #C23B3B dangerDn
+        RGB(39,  32,  20),  // #272014 warnBg
+        RGB(124, 94,  34),  // #7C5E22 warnBd
+        RGB(247, 217, 131), // #F7D983 warnInk
+        RGB(58,  26,  30),  // errBg
+        RGB(24,  25,  37)   // disabledBg
+    };
+    return dark ? kDark : kLight;
+}
+
+inline bool ReadSavedDarkTheme(const std::wstring& userDataDir) {
+    if (userDataDir.empty()) return false;
+    std::ifstream fin(userDataDir + L"\\tip_config.ini");
+    if (!fin.is_open()) return false;
+    std::string line;
+    while (std::getline(fin, line)) {
+        if (line.rfind("ui_theme=", 0) == 0) {
+            return std::atoi(line.substr(9).c_str()) == 1;
+        }
+    }
+    return false; // 默认 A · 极光玉白
+}
 
 inline Gdiplus::Color C(COLORREF c, BYTE a = 255) {
     return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
 }
 
-inline void ApplyDarkWindowFrame(HWND hwnd) {
+inline void ApplyWindowFrame(HWND hwnd, bool dark) {
     if (!hwnd) return;
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    BOOL d = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &d, sizeof(d));
     DWORD corner = 2; // DWMWCP_ROUND
     DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
 }
@@ -87,7 +164,15 @@ inline float GetWindowScale(HWND hwnd) {
 struct BrandLogoCache {
     IStream* stream = nullptr;
     Gdiplus::Bitmap* bmp = nullptr;
-    ~BrandLogoCache() { delete bmp; if (stream) stream->Release(); }
+    void Reset() {
+        delete bmp;
+        bmp = nullptr;
+        if (stream) {
+            stream->Release();
+            stream = nullptr;
+        }
+    }
+    ~BrandLogoCache() { Reset(); }
     Gdiplus::Bitmap* Get() {
         if (bmp) return bmp;
         HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(mnbrand::kHeaderPng));
@@ -135,65 +220,34 @@ inline void StrokeRound(Gdiplus::Graphics& g, float x, float y, float w, float h
     g.DrawPath(&pen, &p);
 }
 
-inline void FillRoundHelios(Gdiplus::Graphics& g, float x, float y, float w, float h, float r, float bright = 1.0f) {
-    if (w <= 0 || h <= 0) return;
-    Gdiplus::GraphicsPath p;
-    AddRoundPath(p, x, y, w, h, r);
-    auto cb = [&](int v) { return static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(v * bright)))); };
-    Gdiplus::LinearGradientBrush br(Gdiplus::PointF(x, y), Gdiplus::PointF(x + w, y + h),
-                                    Gdiplus::Color(255, cb(99), cb(102), cb(241)),
-                                    Gdiplus::Color(255, cb(56), cb(189), cb(248)));
-    Gdiplus::Color cols[3] = {
-        Gdiplus::Color(255, cb(99), cb(102), cb(241)),
-        Gdiplus::Color(255, cb(139), cb(92), cb(246)),
-        Gdiplus::Color(255, cb(56), cb(189), cb(248))
-    };
-    Gdiplus::REAL pos[3] = { 0.0f, 0.56f, 1.0f };
-    br.SetInterpolationColors(cols, pos, 3);
-    g.FillPath(&br, &p);
-    Gdiplus::Pen hi(Gdiplus::Color(70, 255, 255, 255), 1.0f);
-    g.DrawLine(&hi, x + r, y + 0.8f, x + w - r, y + 0.8f);
-}
-
-inline void DrawGlowOrb(Gdiplus::Graphics& g, float cx, float cy, float r, BYTE cr, BYTE cg, BYTE cb, BYTE alpha) {
-    Gdiplus::GraphicsPath path;
-    path.AddEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f);
-    Gdiplus::PathGradientBrush pgb(&path);
-    pgb.SetCenterColor(Gdiplus::Color(alpha, cr, cg, cb));
-    Gdiplus::Color sur[1] = { Gdiplus::Color(0, cr, cg, cb) };
-    INT count = 1;
-    pgb.SetSurroundColors(sur, &count);
-    g.FillPath(&pgb, &path);
-}
-
-inline void DrawWindowBackdrop(Gdiplus::Graphics& g, float W, float H) {
-    Gdiplus::SolidBrush bgBr(C(kBg));
+inline void DrawWindowBackdrop(Gdiplus::Graphics& g, float W, float H, const UiPalette& P) {
+    Gdiplus::SolidBrush bgBr(C(P.bg));
     g.FillRectangle(&bgBr, 0.0f, 0.0f, W, H);
-    DrawGlowOrb(g, W * 0.12f, H * 0.10f, (std::max)(180.0f, W * 0.42f), 99, 102, 241, 44);
-    DrawGlowOrb(g, W * 0.90f, H * 0.90f, (std::max)(170.0f, W * 0.38f), 56, 189, 248, 30);
-    DrawGlowOrb(g, W * 0.84f, H * 0.08f, (std::max)(140.0f, W * 0.28f), 139, 92, 246, 26);
-    Gdiplus::Pen framePen(C(kBorder), 1.0f);
+    Gdiplus::Pen framePen(C(P.outerBorder), 1.0f);
     g.DrawRectangle(&framePen, 0.5f, 0.5f, W - 1.0f, H - 1.0f);
 }
 
-inline void DrawAuroraTopEdge(Gdiplus::Graphics& g, float W, float height = 2.0f) {
-    Gdiplus::LinearGradientBrush br(Gdiplus::PointF(0.0f, 0.0f), Gdiplus::PointF(W, 0.0f),
-                                    Gdiplus::Color(40, 99, 102, 241),
-                                    Gdiplus::Color(40, 56, 189, 248));
-    Gdiplus::Color cols[5] = {
-        Gdiplus::Color(40, 99, 102, 241),
-        Gdiplus::Color(255, 99, 102, 241),
-        Gdiplus::Color(255, 139, 92, 246),
-        Gdiplus::Color(255, 56, 189, 248),
-        Gdiplus::Color(40, 56, 189, 248)
+inline void DrawBrandIcon(Gdiplus::Graphics& g, Gdiplus::Bitmap* bmp, float x, float y, float size) {
+    if (!bmp || bmp->GetLastStatus() != Gdiplus::Ok) return;
+    const auto saved = g.Save();
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::ImageAttributes attrs;
+    attrs.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+    const Gdiplus::PointF dest[3] = {
+        Gdiplus::PointF(x, y),
+        Gdiplus::PointF(x + size, y),
+        Gdiplus::PointF(x, y + size)
     };
-    Gdiplus::REAL pos[5] = { 0.0f, 0.22f, 0.52f, 0.80f, 1.0f };
-    br.SetInterpolationColors(cols, pos, 5);
-    g.FillRectangle(&br, 0.0f, 0.0f, W, height);
+    g.DrawImage(bmp, dest, 3, 0.0f, 0.0f,
+                static_cast<Gdiplus::REAL>(bmp->GetWidth()),
+                static_cast<Gdiplus::REAL>(bmp->GetHeight()),
+                Gdiplus::UnitPixel, &attrs);
+    g.Restore(saved);
 }
 
 inline void DrawTextBox(Gdiplus::Graphics& g, const std::wstring& text, float x, float y, float w, float h,
-                        float size = 13.0f, COLORREF color = kInk, bool bold = false,
+                        float size, COLORREF color, bool bold = false,
                         Gdiplus::StringAlignment hAlign = Gdiplus::StringAlignmentNear,
                         Gdiplus::StringAlignment vAlign = Gdiplus::StringAlignmentCenter,
                         bool wrap = false) {
@@ -211,12 +265,13 @@ inline void DrawTextBox(Gdiplus::Graphics& g, const std::wstring& text, float x,
     g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::RectF(x, y, w, h), &fmt, &br);
 }
 
-inline void DrawCheckbox(Gdiplus::Graphics& g, float x, float y, float size, bool checked, bool hovered, bool enabled = true) {
+inline void DrawCheckbox(Gdiplus::Graphics& g, float x, float y, float size, bool checked, bool hovered,
+                         const UiPalette& P, bool enabled = true) {
     if (checked && enabled) {
-        FillRoundHelios(g, x, y, size, size, 4.5f, 1.0f);
+        FillRound(g, x, y, size, size, 4.5f, hovered ? P.accentHov : P.accent);
     } else {
-        FillRound(g, x, y, size, size, 4.5f, hovered ? kSoft : kInputBg);
-        StrokeRound(g, x, y, size, size, 4.5f, hovered ? kAccentHov : kBorder, 1.2f);
+        FillRound(g, x, y, size, size, 4.5f, hovered ? P.cardHover : P.inputBg);
+        StrokeRound(g, x + 0.5f, y + 0.5f, size - 1.0f, size - 1.0f, 4.5f, hovered ? P.accent : P.line, 1.1f);
     }
     if (checked) {
         Gdiplus::Pen ck(Gdiplus::Color(255, 255, 255, 255), 2.0f);
@@ -244,27 +299,34 @@ inline RECT ScaleRect(float x, float y, float w, float h, float s) {
                  static_cast<LONG>(std::lround((x + w) * s)), static_cast<LONG>(std::lround((y + h) * s)) };
 }
 
-inline void DrawButton(Gdiplus::Graphics& g, std::vector<HitRect>& hits, float scale,
+inline void DrawButton(Gdiplus::Graphics& g, std::vector<HitRect>& hits, float scale, const UiPalette& P,
                        const std::wstring& label, float x, float y, float w, float h,
                        int id, int hoverId, int pressId,
-                       bool primary = false, bool danger = false, bool enabled = true, float fontSize = 13.5f) {
+                       bool primary = false, bool danger = false, bool enabled = true, float fontSize = 13.0f,
+                       bool outline = false, bool closeCap = false) {
     bool hov = enabled && (hoverId == id);
     bool dn = enabled && (pressId == id);
-    COLORREF fg = enabled ? kInk : RGB(112, 108, 144);
+    COLORREF fg = enabled ? P.ink : P.muted;
     if (primary) {
-        if (enabled) FillRoundHelios(g, x, y, w, h, 9.0f, dn ? 0.86f : (hov ? 1.10f : 1.0f));
-        else FillRound(g, x, y, w, h, 9.0f, RGB(34, 32, 60));
-        fg = enabled ? RGB(255, 255, 255) : RGB(130, 126, 160);
+        COLORREF bg = enabled ? (dn ? P.accentDn : (hov ? P.accentHov : P.accent)) : P.disabledBg;
+        FillRound(g, x, y, w, h, 7.0f, bg);
+        fg = enabled ? RGB(255, 255, 255) : P.muted;
     } else if (danger) {
-        COLORREF bg = enabled ? (dn ? RGB(172, 46, 46) : (hov ? kDangerHov : kDanger)) : RGB(86, 42, 46);
-        FillRound(g, x, y, w, h, 9.0f, bg);
+        COLORREF bg = enabled ? (dn ? P.dangerDn : (hov ? P.dangerHov : P.danger)) : P.disabledBg;
+        FillRound(g, x, y, w, h, 7.0f, bg);
+        fg = enabled ? RGB(255, 255, 255) : P.muted;
+    } else if (closeCap && hov) {
+        FillRound(g, x, y, w, h, 7.0f, P.danger);
         fg = RGB(255, 255, 255);
+    } else if (outline) {
+        COLORREF bg = enabled ? (dn ? P.cardDown : (hov ? P.card : P.bg)) : P.disabledBg;
+        FillRound(g, x, y, w, h, 7.0f, bg);
+        StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 7.0f, P.line, 1.0f);
     } else {
-        COLORREF bg = enabled ? (dn ? kSoftDown : (hov ? kSoftHover : kSoft)) : RGB(23, 21, 40);
-        FillRound(g, x, y, w, h, 8.0f, bg);
-        StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 8.0f, hov ? kAccent : kBorder, 1.0f);
+        COLORREF bg = enabled ? (dn ? P.cardDown : (hov ? P.cardHover : P.card)) : P.disabledBg;
+        FillRound(g, x, y, w, h, 7.0f, bg);
     }
-    DrawTextBox(g, label, x + 8.0f, y, w - 16.0f, h, fontSize, fg, primary || danger,
+    DrawTextBox(g, label, x + 6.0f, y, w - 12.0f, h, fontSize, fg, primary || danger,
                 Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
     if (enabled && id != 0) {
         hits.push_back({ ScaleRect(x, y, w, h, scale), id });

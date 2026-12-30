@@ -254,12 +254,18 @@ void Sources(char cpu[256], char guid[64], char mac[32], char vol[32])
 }
 
 // ---------------- 试用（file + 注册表 取最大）----------------
+static std::wstring JoinDirFile(const std::wstring& dir, const wchar_t* file)
+{
+    if (dir.empty()) return std::wstring(file);
+    const wchar_t last = dir.back();
+    if (last == L'\\' || last == L'/') return dir + file;
+    return dir + L"\\" + file;
+}
+
 static long long FirstRunEpoch(const std::wstring& dir)
 {
     long long a = 0, b = 0;
-    std::string p;
-    for (size_t i = 0; i < dir.size(); ++i) p += (char)dir[i];       // 仅 ASCII 路径
-    std::ifstream f((p + "first_run.txt").c_str());
+    std::ifstream f(JoinDirFile(dir, L"first_run.txt"));
     if (f) {
         std::string line;
         std::getline(f, line);
@@ -272,9 +278,7 @@ static long long FirstRunEpoch(const std::wstring& dir)
 // ---------------- 主入口 ----------------
 static bool LoadLicenseText(const std::wstring& dir, std::string* text)
 {
-    std::string p;
-    for (size_t i = 0; i < dir.size(); ++i) p += (char)dir[i];
-    std::ifstream f((p + "license.dat").c_str());
+    std::ifstream f(JoinDirFile(dir, L"license.dat"));
     if (!f) return false;
     std::stringstream ss;
     ss << f.rdbuf();
@@ -284,9 +288,7 @@ static bool LoadLicenseText(const std::wstring& dir, std::string* text)
 
 static void WriteState(const std::wstring& dir, const Result& r)
 {
-    std::string p;
-    for (size_t i = 0; i < dir.size(); ++i) p += (char)dir[i];
-    std::ofstream f((p + "license_state.txt").c_str(), std::ios::trunc);
+    std::ofstream f(JoinDirFile(dir, L"license_state.txt"), std::ios::trunc);
     if (!f) return;
     f << "ok=" << (r.ok ? 1 : 0) << "\n";
     f << "state=" << r.state << "\n";

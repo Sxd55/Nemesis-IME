@@ -15,7 +15,7 @@ body.lab-composed .ime-card[data-look^="mf-"]{
 .ime-card[data-look^="mf-"]::before,
 .ime-card[data-look^="mf-"]::after{display:none!important}
 .ime-card[data-look^="mf-"] .mf-field-canvas{
-  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;
+  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block;border-radius:inherit;
 }
 .ime-card[data-look^="mf-"] .lab-pill{
   box-sizing:border-box;z-index:1;box-shadow:none!important;pointer-events:none;
@@ -25,17 +25,36 @@ body.lab-composed .ime-card[data-look^="mf-"]{
   padding:3px 9px!important;border:0!important;background:transparent!important;
   box-shadow:none!important;font-weight:500!important;transition:color .14s ease!important;
 }
+/* 修复水下焦散及全部微场皮肤选中字背景黑框：approved-presets.css 中 .cand-text 的 overflow:hidden 会把模糊 text-shadow 裁切成紧贴文字的矩形黑框 */
+.ime-card[data-look^="mf-"]:not(.clip-panel):not(.narrow-vertical) .cand-text{
+  overflow:visible!important;
+}
+.ime-card.clip-panel[data-look^="mf-"] .cand-text,
+.ime-card.narrow-vertical[data-look^="mf-"] .cand-text{
+  padding:2px 0;
+}
+.ime-card.clip-panel[data-look="mf-caustic"] .cand-item.active,
+.ime-card.narrow-vertical[data-look="mf-caustic"] .cand-item.active{
+  text-shadow:0 1px 2px rgba(2,22,30,.72)!important;
+}
+.ime-card.clip-panel[data-look="mf-bayer"] .cand-item.active,
+.ime-card.narrow-vertical[data-look="mf-bayer"] .cand-item.active{
+  text-shadow:0 1px 2px rgba(0,0,0,.88)!important;
+}
 .ime-card[data-look^="mf-"] .cand-item:hover,
 .ime-card[data-look^="mf-"] .cand-item.active:hover{background:transparent!important}
 .ime-card[data-look^="mf-"] .cand-idx{font-family:"Cascadia Mono",Consolas,monospace;opacity:.62}
 .ime-card[data-look^="mf-"] #cand-pager{
   position:relative;z-index:2;font-family:"Cascadia Mono",Consolas,monospace;opacity:.68;
 }
-body.lab-composed .ime-card.clip-panel[data-look^="mf-"]{
+body.lab-composed .ime-card.clip-panel[data-look^="mf-"],
+body.lab-composed .ime-card.narrow-vertical[data-look^="mf-"]{
   border-radius:12px!important;padding:7px 8px 8px!important;
 }
-body.lab-composed .ime-card.clip-panel[data-look^="mf-"] .cand-item{padding:4px 10px!important}
-body.lab-composed .ime-card.clip-panel[data-look^="mf-"] .lab-pill{border-radius:8px!important}
+body.lab-composed .ime-card.clip-panel[data-look^="mf-"] .cand-item,
+body.lab-composed .ime-card.narrow-vertical[data-look^="mf-"] .cand-item{padding:4px 10px!important}
+body.lab-composed .ime-card.clip-panel[data-look^="mf-"] .lab-pill,
+body.lab-composed .ime-card.narrow-vertical[data-look^="mf-"] .lab-pill{border-radius:8px!important}
 
 /* ===== 30 磁针场 Magnetic Needles ===== */
 body.lab-composed .ime-card[data-look="mf-needles"]{

@@ -666,10 +666,7 @@ function syncIOS27Capture() {
   const want = wantsIOS27Capture();
   if (iosState.capture !== want) {
     iosState.capture = want;
-    // Do not turn off capture if user switched directly from ID 11 to ID 27 (both share host capture)
-    if (want || Number(window.getIMEConfig?.().style) !== 27) {
-      host?.postMessage({ action: 'glassCapture', enabled: want });
-    }
+    host?.postMessage({ action: 'glassCapture', enabled: want });
   }
 }
 
@@ -1464,7 +1461,9 @@ function sync(el, state, motion) {
   wrapper = card.parentElement;
   list = card.querySelector('.cand-list');
   pill = card.querySelector('.lab-pill');
-  isClip = card.classList.contains('clip-panel');
+  const prevIsClip = isClip;
+  isClip = card.classList.contains('clip-panel') || card.classList.contains('narrow-vertical');
+  const clipChanged = prevIsClip !== isClip;
 
   const wantGL10 = activeLook === 'lr-fractal-light' && ensureGL10();
   const wantIOS = activeLook === 'lr-ios27-glass' && ensureIOS27GL();
@@ -1513,12 +1512,13 @@ function sync(el, state, motion) {
   while (ap && ap !== card) { ax += ap.offsetLeft; ay += ap.offsetTop; ap = ap.offsetParent; }
   tx = ax; ty = ay; tw = active.offsetWidth; th = active.offsetHeight;
 
-  const snap = !initialized || lookChanged || !motion || Math.abs(nh - prevH) > 30;
+  const canRun = !!motion && !reduced.matches && hostVisible && !document.hidden;
+  const snap = !initialized || lookChanged || clipChanged || !canRun || Math.abs(nh - prevH) > 30;
   if (snap) {
     px = tx; py = ty; pw = tw; ph = th;
     trailX = px + pw * 0.5; trailY = py + ph * 0.5;
     vx = 0; vy = 0;
-    if (!motion || lookChanged) {
+    if (!canRun || lookChanged || clipChanged) {
       popState.wipe = 0;
       popState.typePass = 0;
       einkState.partFlash = 0;
@@ -1538,7 +1538,7 @@ function sync(el, state, motion) {
 
   enabled = !!motion && !reduced.matches;
   if (enabled && hostVisible && !frame && !document.hidden) frame = requestAnimationFrame(tick);
-  else if (!enabled) cancel();
+  else if (!enabled || !hostVisible || document.hidden) cancel();
 }
 
 window.IMELegacyRedesign = {
@@ -1578,7 +1578,7 @@ window.addEventListener('ime-host-visibility', e => {
   hostVisible = typeof e.detail === 'boolean' ? e.detail : e.detail?.visible !== false;
   syncIOS27Capture();
   if (!hostVisible) cancel();
-  else if (enabled && !frame) frame = requestAnimationFrame(tick);
+  else if (enabled && !frame && !document.hidden) frame = requestAnimationFrame(tick);
 });
 window.addEventListener('pagehide', () => { hostVisible = false; cancel(); syncIOS27Capture(); });
 })();

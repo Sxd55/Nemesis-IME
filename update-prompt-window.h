@@ -1,7 +1,6 @@
 #pragma once
 // update-prompt-window.h - 微信/QQ 式原生「发现新版本」一键更新弹窗（Win32 + GDI+）
-// 由 MMfreeWebUI.exe 后台每日静默检测发现新版本时拉起（MMfreeSetup.exe /update-prompt），
-// 支持查看更新说明、点击「立即更新」实时展示下载进度与速度、SHA256 校验后无缝进入 /update 升级。
+// 与右键菜单 / 设置中心共享统一克制设计语言，支持 A 极光玉白（默认）与 B 极光静曜双主题实时切换。
 #include "approved-settings-native.h"
 #include "settings-updates.h"
 #include "brand-icons.h"
@@ -21,7 +20,8 @@ enum PromptAction {
     ActLater = 3,
     ActSkipVersion = 4,
     ActCancelDownload = 5,
-    ActOpenPage = 6
+    ActOpenPage = 6,
+    ActToggleTheme = 7
 };
 
 struct PromptState {
@@ -29,6 +29,7 @@ struct PromptState {
     float scale = 1.0f;
     int hover = 0;
     int pressed = 0;
+    int uiTheme = 0; // 0 = A 极光玉白（默认）, 1 = B 极光静曜
     bool previewMode = false;
     std::wstring currentVersion;
     imesettings::UpdateSnapshot previewSnap;
@@ -36,9 +37,16 @@ struct PromptState {
     std::vector<mnsettings::Hit> hits;
 };
 
-inline float ScaleF(float v, float s) { return v * s; }
 inline RECT MakeRect(float x, float y, float w, float h, float s) {
     return { (LONG)std::lround(x * s), (LONG)std::lround(y * s), (LONG)std::lround((x + w) * s), (LONG)std::lround((y + h) * s) };
+}
+
+inline void ApplyPromptFrame(HWND hwnd, bool dark) {
+    if (!hwnd) return;
+    BOOL d = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &d, sizeof(d));
+    DWORD corner = 2; // DWMWCP_ROUND
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
 }
 
 inline void DrawMultilineText(Gdiplus::Graphics& g, const std::wstring& text, float x, float y, float w, float h,
@@ -55,6 +63,7 @@ inline void DrawMultilineText(Gdiplus::Graphics& g, const std::wstring& text, fl
 inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
     if (pw <= 0 || ph <= 0) return;
     const auto snap = st->previewMode ? st->previewSnap : (st->controller ? st->controller->GetSnapshot() : imesettings::UpdateSnapshot{});
+    const auto& T = mnsettings::GetThemePalette(st->uiTheme == 1);
     const float s = st->scale;
     const float W = (float)pw / s;
     const float H = (float)ph / s;
@@ -67,41 +76,45 @@ inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
         g.ScaleTransform(s, s);
-        mnsettings::DrawBackdrop(g, W, H);
+        mnsettings::DrawFlatBackdrop(g, W, H, T);
         st->hits.clear();
 
         auto addHit = [&](float x, float y, float w, float h, int act) {
             if (act) st->hits.push_back({ MakeRect(x, y, w, h, s), act });
         };
-        auto drawBtn = [&](const std::wstring& label, float x, float y, float w, float h, int act, bool primary, bool enabled = true) {
+        auto drawBtn = [&](const std::wstring& label, float x, float y, float w, float h, int act,
+                           bool primary, bool enabled = true, bool outline = false, bool closeCap = false) {
             const bool over = act == st->hover, down = act == st->pressed;
+            COLORREF fg = enabled ? T.ink : T.muted;
             if (primary && enabled) {
-                mnsettings::RoundHelios(g, x, y, w, h, 8.f, down ? 0.86f : (over ? 1.10f : 1.0f));
+                COLORREF bg = down ? T.accentDown : (over ? T.accentHover : T.accent);
+                mnsettings::Round(g, x, y, w, h, 7.f, bg);
+                fg = RGB(255, 255, 255);
+            } else if (closeCap && over && enabled) {
+                mnsettings::Round(g, x, y, w, h, 7.f, T.danger);
+                fg = RGB(255, 255, 255);
+            } else if (outline) {
+                COLORREF bg = enabled ? (down ? T.tileDown : (over ? T.tile : T.surface)) : T.disabledBg;
+                mnsettings::Round(g, x, y, w, h, 7.f, bg);
+                mnsettings::StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, 7.f, T.line, 1.f);
             } else {
-                COLORREF bg = enabled ? (down ? mnsettings::kSoftDown : (over ? mnsettings::kSoftHover : mnsettings::kSoft)) : RGB(23, 21, 40);
-                mnsettings::Round(g, x, y, w, h, 8.f, bg);
-                mnsettings::StrokeRound(g, x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, 8.f, enabled && over ? mnsettings::kAccent : mnsettings::kBorder, 1.f);
+                COLORREF bg = enabled ? (down ? T.tileDown : (over ? T.tileHover : T.tile)) : T.disabledBg;
+                mnsettings::Round(g, x, y, w, h, 7.f, bg);
             }
-            mnsettings::Text(g, label, x + 6.f, y, w - 12.f, h, 12.5f,
-                             enabled ? (primary ? RGB(255, 255, 255) : mnsettings::kInk) : mnsettings::kMuted, primary, true);
+            mnsettings::Text(g, label, x + 6.f, y, w - 12.f, h, 12.f, fg, primary, true);
             if (enabled) addHit(x, y, w, h, act);
         };
 
-        // 外框与顶边双泉极光细线
-        Gdiplus::Pen borderPen(mnsettings::C(mnsettings::kBorder), 1.f);
-        g.DrawRectangle(&borderPen, 0.5f, 0.5f, W - 1.f, H - 1.f);
-        mnsettings::DrawAuroraEdge(g, W, 2.f);
-
-        // 顶栏（品牌 Logo + 发现新版本标题 + 关闭按钮）
-        mnsettings::BrandMark(g, 20.f, 16.f, 24.f);
-        mnsettings::Text(g, L"Mnemosyne 输入法", 52.f, 14.f, 152.f, 28.f, 15.f, mnsettings::kInk, true);
-        mnsettings::Round(g, 208.f, 17.f, 84.f, 22.f, 11.f, RGB(24, 24, 56));
-        mnsettings::StrokeRound(g, 208.5f, 17.5f, 83.f, 21.f, 10.5f, mnsettings::kIndigo, 1.f, 145);
-        mnsettings::Text(g, L"发现新版本", 208.f, 17.f, 84.f, 22.f, 11.f, mnsettings::kSkyText, true, true);
+        // 顶栏（品牌 Logo + 标题 + 主题切换 + 关闭）
+        mnsettings::BrandMark(g, 20.f, 15.f, 23.f);
+        mnsettings::Text(g, L"Mnemosyne 更新", 52.f, 12.f, 152.f, 28.f, 15.f, T.ink, true);
+        mnsettings::Round(g, 198.f, 16.f, 76.f, 22.f, 6.f, T.accentSoft);
+        mnsettings::Text(g, L"发现新版本", 198.f, 16.f, 76.f, 22.f, 11.f, T.accentText, true, true);
+        drawBtn(st->uiTheme == 1 ? L"玉白" : L"静曜", W - 98.f, 12.f, 46.f, 28.f, ActToggleTheme, false, true, true, false);
         if (!snap.downloading) {
-            drawBtn(L"×", W - 44.f, 12.f, 30.f, 30.f, ActClose, false, true);
+            drawBtn(L"×", W - 44.f, 12.f, 30.f, 28.f, ActClose, false, true, false, true);
         }
-        mnsettings::Rule(g, 1.f, 54.f, W - 2.f);
+        mnsettings::Rule(g, 1.f, 52.f, W - 2.f, T.line);
 
         // 版本对比行
         const std::wstring newVer = snap.version.empty() ? L"正在检查…" : mnemosyne::updates::detail::Utf8ToWide(snap.version);
@@ -109,12 +122,12 @@ inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
         if (snap.assetSize > 0) {
             verLine += L"  (" + imesettings::update_detail::FormatBytes(snap.assetSize) + L")";
         }
-        mnsettings::Text(g, verLine, 22.f, 66.f, W - 44.f, 24.f, 12.5f, mnsettings::kSkyText, true);
+        mnsettings::Text(g, verLine, 22.f, 64.f, W - 44.f, 24.f, 12.5f, T.accentText, true);
 
-        // 更新日志内容区
-        const float boxX = 22.f, boxY = 98.f, boxW = W - 44.f, boxH = 148.f;
-        mnsettings::Round(g, boxX, boxY, boxW, boxH, 10.f, mnsettings::kCard);
-        mnsettings::StrokeRound(g, boxX + 0.5f, boxY + 0.5f, boxW - 1.f, boxH - 1.f, 10.f, mnsettings::kBorder, 1.f);
+        // 更新日志内容区（平实卡片）
+        const float boxX = 22.f, boxY = 96.f, boxW = W - 44.f, boxH = 148.f;
+        mnsettings::Round(g, boxX, boxY, boxW, boxH, 10.f, T.tile);
+        mnsettings::StrokeRound(g, boxX + 0.5f, boxY + 0.5f, boxW - 1.f, boxH - 1.f, 10.f, T.line, 1.f);
 
         std::wstring notes = snap.releaseNotes;
         if (notes.empty()) {
@@ -122,37 +135,37 @@ inline void PaintPrompt(PromptState* st, HDC targetDc, int pw, int ph) {
             else if (snap.stage == imesettings::UpdateStage::Current) notes = L"当前已经是最新版本，无需更新。";
             else notes = L"• 性能优化与稳定性提升\n• 点击「立即更新」将自动下载并校验安装包，随后平滑覆盖升级，保留全部个人词库与设置。";
         }
-        DrawMultilineText(g, notes, boxX + 14.f, boxY + 12.f, boxW - 28.f, boxH - 24.f, 12.f, mnsettings::kInk, false);
+        DrawMultilineText(g, notes, boxX + 14.f, boxY + 12.f, boxW - 28.f, boxH - 24.f, 12.f, T.ink, false);
 
         // 进度条 / 状态提示区
-        const float statusY = 258.f;
+        const float statusY = 256.f;
         if (snap.downloading || snap.stage == imesettings::UpdateStage::ReadyToInstall || snap.stage == imesettings::UpdateStage::Launching) {
-            const float barW = W - 44.f, barH = 10.f;
-            mnsettings::Round(g, 22.f, statusY, barW, barH, 5.f, mnsettings::kTrack);
+            const float barW = W - 44.f, barH = 8.f;
+            mnsettings::Round(g, 22.f, statusY, barW, barH, 4.f, T.track);
             const int pct = (std::max)(0, (std::min)(100, snap.downloadPercent));
             const float fillW = barW * (float)pct / 100.f;
             if (fillW > 2.f) {
-                mnsettings::RoundHelios(g, 22.f, statusY, (std::max)(10.f, fillW), barH, 5.f, 1.f);
+                mnsettings::Round(g, 22.f, statusY, (std::max)(8.f, fillW), barH, 4.f, T.accent);
             }
             const std::wstring prog = snap.progressText.empty() ? snap.statusText : snap.progressText;
-            mnsettings::Text(g, prog, 22.f, statusY + 15.f, barW - 46.f, 20.f, 11.5f, mnsettings::kMuted);
-            mnsettings::Text(g, std::to_wstring(pct) + L"%", W - 66.f, statusY + 15.f, 44.f, 20.f, 11.5f, mnsettings::kSkyText, true, true);
+            mnsettings::Text(g, prog, 22.f, statusY + 14.f, barW - 46.f, 20.f, 11.5f, T.muted);
+            mnsettings::Text(g, std::to_wstring(pct) + L"%", W - 66.f, statusY + 14.f, 44.f, 20.f, 11.5f, T.accentText, true, false, true);
         } else {
-            COLORREF msgColor = (snap.stage == imesettings::UpdateStage::Failed) ? RGB(248, 113, 113) : mnsettings::kMuted;
+            COLORREF msgColor = (snap.stage == imesettings::UpdateStage::Failed) ? T.dangerText : T.muted;
             mnsettings::Text(g, snap.statusText, 22.f, statusY + 4.f, W - 44.f, 26.f, 12.f, msgColor);
         }
 
-        // 底部按钮栏（微信/QQ 风格：左侧跳过，右侧 稍后提醒 + 绿色主按钮 立即更新）
-        mnsettings::Rule(g, 1.f, H - 58.f, W - 2.f);
-        const float btnY = H - 46.f;
+        // 底部平实按钮栏
+        Gdiplus::SolidBrush footBr(mnsettings::C(T.sidebar));
+        g.FillRectangle(&footBr, 1.f, H - 56.f, W - 2.f, 55.f);
+        mnsettings::Rule(g, 1.f, H - 56.f, W - 2.f, T.line);
+        const float btnY = H - 45.f;
         if (snap.downloading) {
-            mnsettings::Text(g, L"下载校验完成后将自动启动升级程序", 22.f, btnY, W - 150.f, 34.f, 11.5f, mnsettings::kMuted);
+            mnsettings::Text(g, L"下载校验完成后将自动启动升级程序", 22.f, btnY, W - 150.f, 34.f, 11.5f, T.muted);
             drawBtn(L"取消下载", W - 116.f, btnY, 94.f, 34.f, ActCancelDownload, false, true);
         } else if (snap.canOneClick || snap.stage == imesettings::UpdateStage::Failed) {
             if (!snap.version.empty()) {
-                COLORREF skipCol = (st->hover == ActSkipVersion) ? mnsettings::kInk : mnsettings::kMuted;
-                mnsettings::Text(g, L"跳过此版本", 22.f, btnY, 84.f, 34.f, 12.f, skipCol);
-                addHit(18.f, btnY, 88.f, 34.f, ActSkipVersion);
+                drawBtn(L"跳过此版本", 20.f, btnY, 92.f, 34.f, ActSkipVersion, false, true, true);
             }
             if (snap.stage == imesettings::UpdateStage::Failed && snap.hasRelease) {
                 drawBtn(L"发布页", W - 294.f, btnY, 76.f, 34.f, ActOpenPage, false, true);
@@ -217,10 +230,7 @@ inline LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     switch (msg) {
     case WM_CREATE: {
-        BOOL dark = TRUE;
-        DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
-        DWORD corner = 2; // DWMWCP_ROUND
-        DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+        ApplyPromptFrame(hwnd, st->uiTheme == 1);
         mnbrand::ApplyWindowIcons(hwnd, GetModuleHandleW(nullptr));
         if (!st->previewMode && st->controller) {
             st->controller->CheckNow();
@@ -232,7 +242,7 @@ inline LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         POINT pt{ (short)LOWORD(lp), (short)HIWORD(lp) };
         ScreenToClient(hwnd, &pt);
         for (const auto& h : st->hits) if (PtInRect(&h.rect, pt)) return HTCLIENT;
-        if (pt.y < (LONG)(56.f * st->scale)) return HTCAPTION;
+        if (pt.y < (LONG)(54.f * st->scale)) return HTCAPTION;
         return HTCLIENT;
     }
     case WM_MOUSEMOVE: {
@@ -278,20 +288,25 @@ inline LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             POINT pt{ (short)LOWORD(lp), (short)HIWORD(lp) };
             int hit = 0;
             for (const auto& h : st->hits) if (PtInRect(&h.rect, pt)) { hit = h.action; break; }
-            if (hit == act && st->controller) {
-                if (act == ActClose || act == ActLater) {
-                    DestroyWindow(hwnd);
-                } else if (act == ActSkipVersion) {
-                    st->controller->SkipAvailableVersion();
-                    DestroyWindow(hwnd);
-                } else if (act == ActUpdateNow) {
-                    if (st->controller->StartOneClickUpdate()) {
-                        SetTimer(hwnd, imesettings::kUpdateRepaintTimer, 100, nullptr);
+            if (hit == act) {
+                if (act == ActToggleTheme) {
+                    st->uiTheme = (st->uiTheme == 1) ? 0 : 1;
+                    ApplyPromptFrame(hwnd, st->uiTheme == 1);
+                } else if (st->controller) {
+                    if (act == ActClose || act == ActLater) {
+                        DestroyWindow(hwnd);
+                    } else if (act == ActSkipVersion) {
+                        st->controller->SkipAvailableVersion();
+                        DestroyWindow(hwnd);
+                    } else if (act == ActUpdateNow) {
+                        if (st->controller->StartOneClickUpdate()) {
+                            SetTimer(hwnd, imesettings::kUpdateRepaintTimer, 100, nullptr);
+                        }
+                    } else if (act == ActCancelDownload) {
+                        st->controller->CancelDownload();
+                    } else if (act == ActOpenPage) {
+                        st->controller->OpenReleasePage(hwnd);
                     }
-                } else if (act == ActCancelDownload) {
-                    st->controller->CancelDownload();
-                } else if (act == ActOpenPage) {
-                    st->controller->OpenReleasePage(hwnd);
                 }
             }
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -321,7 +336,6 @@ inline LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (!busy) {
                 KillTimer(hwnd, imesettings::kUpdateRepaintTimer);
                 auto snap = st->controller->GetSnapshot();
-                // 若检查结果显示已是最新版（例如用户刚刚手动升完），自动静默关闭不再打扰
                 if (snap.stage == imesettings::UpdateStage::Current) {
                     DestroyWindow(hwnd);
                     return 0;
@@ -359,7 +373,8 @@ inline LRESULT CALLBACK PromptWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 inline int RunUpdatePromptWindow(HINSTANCE hInst, imesettings::UpdateController& controller,
-                                 const std::wstring& previewState = L"", const std::wstring& previewPng = L"") {
+                                 const std::wstring& previewState = L"", const std::wstring& previewPng = L"",
+                                 int previewThemeOverride = -1) {
     HANDLE mutex = nullptr;
     if (previewState.empty()) {
         mutex = CreateMutexW(nullptr, TRUE, L"Local\\Nemesis.UpdatePrompt.SingleInstance");
@@ -378,21 +393,24 @@ inline int RunUpdatePromptWindow(HINSTANCE hInst, imesettings::UpdateController&
     PromptState st;
     st.previewMode = !previewState.empty();
     st.controller = &controller;
+    st.uiTheme = (previewThemeOverride == 0 || previewThemeOverride == 1)
+                     ? previewThemeOverride
+                     : mnsettings::ReadSavedUiThemeFromIni();
     st.currentVersion = mnemosyne::updates::detail::Utf8ToWide(MNEMOSYNE_FILE_VERSION_STRING);
     if (st.previewMode) {
         st.previewSnap.hasRelease = true;
         st.previewSnap.canOneClick = true;
-        st.previewSnap.version = "v2026.12.19.1";
-        st.previewSnap.assetSize = 20889600;
+        st.previewSnap.version = "v" MNEMOSYNE_FILE_VERSION_STRING;
+        st.previewSnap.assetSize = 21283912;
         st.previewSnap.releaseNotes =
-            L"• 新增苹果 iOS 26/27 实时桌面 WebGL2 物理液态玻璃皮肤\n"
-            L"• 全面重做字符故障、分形脉冲、沃霍尔丝网波普、合成波星轨、reMarkable 电泳墨水屏与瑞士网格\n"
-            L"• 升级微信/QQ 式一键自动更新，支持实时进度条、SHA256 双重校验与免点击覆盖安装";
+            L"• 修复水下焦散与微场皮肤选中字背景黑框\n"
+            L"• 移除液态光学预设，保留 16 套精选皮肤（完整保留 iOS 26/27 液态玻璃）\n"
+            L"• 全套 5 界面对齐右键 UI 克制语言，支持极光玉白（默认）与极光静曜双主题";
         if (previewState == L"downloading") {
             st.previewSnap.stage = imesettings::UpdateStage::Downloading;
             st.previewSnap.downloading = true;
             st.previewSnap.downloadPercent = 64;
-            st.previewSnap.progressText = L"已下载 13.4 MB / 20.9 MB  ·  4.8 MB/s";
+            st.previewSnap.progressText = L"已下载 13.0 MB / 20.3 MB  ·  9.8 MB/s";
         } else {
             st.previewSnap.stage = imesettings::UpdateStage::Available;
             st.previewSnap.statusText = L"点击「立即更新」自动下载校验并无缝升级（保留全部词库与配置）";
@@ -417,8 +435,8 @@ inline int RunUpdatePromptWindow(HINSTANCE hInst, imesettings::UpdateController&
     if (sc) ReleaseDC(nullptr, sc);
     if (st.scale < 1.0f) st.scale = 1.0f;
 
-    const int pw = (int)std::lround(470.f * st.scale);
-    const int ph = (int)std::lround(358.f * st.scale);
+    const int pw = (int)std::lround(472.f * st.scale);
+    const int ph = (int)std::lround(356.f * st.scale);
     const int x = work.left + (work.right - work.left - pw) / 2;
     const int y = work.top + (work.bottom - work.top - ph) / 2;
 

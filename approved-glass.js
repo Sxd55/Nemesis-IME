@@ -18,13 +18,14 @@ function sync(){
  if(!active){stop();previous=null;lastPage=null;lifecycle();return}
  const selected=list.querySelector('.cand-item.active'),items=[...list.querySelectorAll('.cand-item')];
  const [cx,cy]=relative(card,wrapper),[x,y]=relative(selected,card),rawW=selected.offsetWidth,h=selected.offsetHeight;
- const w=card.classList.contains('clip-panel')?Math.min(rawW,Math.max(40,card.clientWidth-20)):rawW;
- const radius=card.classList.contains('clip-panel')?16:Math.min(card.clientHeight/2,items.length&&new Set(items.map(i=>i.offsetTop)).size>1?(items[0].offsetHeight+8)/2:card.clientHeight/2);
+ const vertical=card.classList.contains('clip-panel')||card.classList.contains('narrow-vertical');
+ const w=vertical?Math.min(rawW,Math.max(40,card.clientWidth-20)):rawW;
+ const radius=vertical?16:Math.min(card.clientHeight/2,items.length&&new Set(items.map(i=>i.offsetTop)).size>1?(items[0].offsetHeight+8)/2:card.clientHeight/2);
  card.style.setProperty('--glass-radius',radius+'px');
  Object.assign(surface.style,{left:cx+'px',top:cy+'px',width:card.clientWidth+'px',height:card.clientHeight+'px',borderRadius:radius+'px'});
  Object.assign(fill.style,{width:w+'px',height:h+'px',borderRadius:(h/2)+'px'});
  tx=cx+x;ty=cy+y;const state=window.getIMEState(),newPage=lastPage!==null&&state.page!==lastPage;
- if(!previous||newPage||reduced.matches||state.motion===false){cancelAnimationFrame(frame);frame=0;px=tx;py=ty;vx=vy=0;position()}else if(Math.abs(px-tx)>.035||Math.abs(py-ty)>.035){started=performance.now();if(!frame){lastTime=0;frame=requestAnimationFrame(tick)}}
+ if(!previous||newPage||reduced.matches||state.motion===false||!running()){cancelAnimationFrame(frame);frame=0;px=tx;py=ty;vx=vy=0;position()}else if(Math.abs(px-tx)>.035||Math.abs(py-ty)>.035){started=performance.now();if(!frame){lastTime=0;frame=requestAnimationFrame(tick)}}
  if(newPage){pageMotion?.cancel();if(!reduced.matches&&state.motion!==false)pageMotion=list.animate([{transform:`translate3d(${Math.sign(state.page-lastPage)*12}px,0,0)`,opacity:.65},{transform:'translate3d(0,0,0)',opacity:1}],{duration:120,easing:'cubic-bezier(.16,1,.3,1)'})}
  previous={x:tx,y:ty,w,h};lastPage=state.page;materials.forEach(m=>m.update());filterUpdates++;lifecycle();
 }

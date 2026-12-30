@@ -63,7 +63,8 @@ static AppTab g_curTab = TAB_SETUP;
 // 配置结构
 struct AppConfig {
     int candPerPage = 7;
-    int theme = 0; // 0=Auto, 1=Light, 2=Dark
+    int theme = 0; // 0=Auto, 1=Light, 2=Dark (旧候选窗明暗字段)
+    int uiTheme = 0; // 0=A 极光玉白（浅·默认）, 1=B 极光静曜（深·哑光）
     int style = 35; // 默认：35=赫利孔极光液 (Helios Ether / ds-ether)
     int uiSlide = -1, uiDynamic = -1, uiPage = -1;
     bool anim = true;
@@ -71,6 +72,7 @@ struct AppConfig {
     int fontSize = 14; // Compact logical pixels; Windows monitor DPI is applied once.
     int layoutDir = 0; // 0=横排, 1=竖排
     bool smartPunct = true; // 成对标点与光标置中
+    bool clipboardHistory = true; // 剪贴板历史开关（保留 tip_config.ini 既有设置）
     bool assoc = false;
     bool fuzzyEnabled = false; // 默认关闭模糊音，对齐微软拼音
     bool fuzzy_zh_z = false;
@@ -95,8 +97,9 @@ static std::wstring g_settingsNotice;
 static bool g_settingsInitial=true;
 static std::wstring g_iniPath;
 static std::wstring g_dataDir;
+static UINT g_uMsgConfigReload = 0;
 
-static bool IsRetainedStyle(int id){switch(id){case 35:case 8:case 10:case 11:case 17:case 18:case 19:case 25:case 26:case 27:case 28:case 29:case 30:case 31:case 32:case 33:case 34:return true;default:return false;}}
+static bool IsRetainedStyle(int id){switch(id){case 35:case 8:case 10:case 11:case 17:case 18:case 19:case 25:case 26:case 28:case 29:case 30:case 31:case 32:case 33:case 34:return true;default:return false;}}
 static const wchar_t* kPresetNames[]={L"琉璃幻彩",L"极简磁吸",L"莫奈睡莲",L"故障艺术",L"生成式 · 流场",L"现代原生",L"苹果玻璃",L"新野兽派",L"字符故障 · LetterGlitch",L"生成式 · 粒子星云",L"分形脉冲",L"液态玻璃 · iOS 26/27",L"纸白",L"墨色",L"新拟物派",L"赛博朋克霓虹",L"街机 CRT",L"酸性切片",L"波普艺术",L"合成波",L"暗夜聚光",L"电光脉冲",L"极光流体",L"矩阵解码",L"流金铬影",L"Dot Field · 立体透镜点阵",L"Micro Slats · 信号微板光栅",L"Glass Surface · 液态光学",L"电子墨水屏",L"瑞士网格",L"磁针场 · Magnetic Needles",L"有序抖动场 · Bayer Dither",L"水下焦散 · Caustic Pool",L"测绘等高线 · Topo Contour",L"半调印刷 · Halftone Screen",L"赫利孔极光液 · Helios Ether"};
 static const wchar_t* kslideNames[]={L"跟随预设",L"预设原效",L"无滑动",L"流体滑动",L"弹簧滑动",L"胶冻形变",L"惯性回弹",L"像素步进",L"扫光滑块",L"目标锁定",L"磁吸滑动"};
 static const wchar_t* kdynamicNames[]={L"跟随预设",L"预设原效",L"无动态",L"弹性磁吸",L"雾光呼吸 · 增强",L"虹彩相位",L"扫描显影",L"故障切片",L"像素解构",L"卡通挤压",L"运动残像",L"墨色晕染",L"轮廓描画",L"光束巡游",L"聚光灯",L"电光流边",L"极光流体",L"矩阵脉冲",L"流金反光"};
@@ -187,7 +190,7 @@ static bool DetectSystemDarkMode() {
     return val == 0;
 }
 
-static bool IsCurrentDark() { return true; }
+static bool IsCurrentDark() { return g_cfg.uiTheme == 1; }
 
 // Fluent 调色板
 struct Palette {
@@ -983,6 +986,7 @@ static void LoadConfig() {
         bool on = (v == "1" || v == "true" || v == "on");
         if (k == "cand_per_page") g_cfg.candPerPage = std::atoi(v.c_str());
         else if (k == "theme") g_cfg.theme = std::atoi(v.c_str());
+        else if (k == "ui_theme") g_cfg.uiTheme = (std::atoi(v.c_str()) == 1) ? 1 : 0;
         else if (k == "style") {
             int sv = std::atoi(v.c_str());
             g_cfg.style = IsRetainedStyle(sv) ? sv : 35;
@@ -998,6 +1002,7 @@ static void LoadConfig() {
             if (val >= 0 && val <= 1) g_cfg.layoutDir = val;
         }
         else if (k == "smart_punct") g_cfg.smartPunct = on;
+        else if (k == "clipboard_history") g_cfg.clipboardHistory = on;
         else if (k == "assoc") g_cfg.assoc = false;
         else if (k == "fuzzy_enabled") g_cfg.fuzzyEnabled = false;
         else if (k == "fuzzy_zh_z") g_cfg.fuzzy_zh_z = on;
@@ -1017,7 +1022,8 @@ static void LoadConfig() {
 static bool SaveConfig() {
     auto writeTo = [](const std::wstring& path) -> bool {
         if (path.empty()) return false;
-        std::ofstream fout(path);
+        const std::wstring tmpPath = path + L".tmp";
+        std::ofstream fout(tmpPath, std::ios::trunc);
         if (!fout.is_open()) return false;
 
         fout << "# Mnemosyne 输入法设置 (UTF-8 / ASCII)\n";
@@ -1025,13 +1031,15 @@ static bool SaveConfig() {
         fout << "keylog=0\n";
         fout << "cand_per_page=" << g_cfg.candPerPage << "\n";
         fout << "theme=" << g_cfg.theme << "\n";
+        fout << "ui_theme=" << (g_cfg.uiTheme == 1 ? 1 : 0) << "\n";
         fout << "ui_slide=" << g_cfg.uiSlide << "\nui_dynamic=" << g_cfg.uiDynamic << "\nui_page=" << g_cfg.uiPage << "\n";
         fout << "style=" << g_cfg.style << "\n";
         fout << "anim=" << (g_cfg.anim ? "1" : "0") << "\n";
         fout << "anim_preset=" << g_cfg.animPreset << "\n";
         fout << "font_size=" << g_cfg.fontSize << "\n";
         fout << "layout_dir=" << g_cfg.layoutDir << "\n";
-        fout << "smart_punct=" << (g_cfg.smartPunct ? "1" : "0") << "\n\n";
+        fout << "smart_punct=" << (g_cfg.smartPunct ? "1" : "0") << "\n";
+        fout << "clipboard_history=" << (g_cfg.clipboardHistory ? "1" : "0") << "\n\n";
 
         fout << "# ---- 模糊音细项配置 ----\n";
         fout << "fuzzy_enabled=" << (g_cfg.fuzzyEnabled ? "1" : "0") << "\n";
@@ -1049,7 +1057,17 @@ static bool SaveConfig() {
 
         g_updates.WriteFields(fout);
         fout.flush();
-        return fout.good();
+        const bool ok = fout.good();
+        fout.close();
+        if (!ok) {
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+        if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+        return true;
     };
 
     bool ok = writeTo(g_iniPath);
@@ -1074,10 +1092,12 @@ static bool DoInstallIME(HWND hWnd) {
     }
 
     std::wstring srcDir = GetCurrentExeDir();
-    std::wstring dstDir = GetTargetInstallDir();
+    std::wstring dstDir = GetActualProgramInstallDir();
+    if (dstDir.empty()) dstDir = srcDir;
 
     const wchar_t* kFilesToCopy[] = {
         L"tip_x64.dll",
+        L"tip_x86.dll",
         L"tip_lex.dat",
         L"tip_lex_ref10k.tsv",
         L"tip_enable.exe",
@@ -1086,53 +1106,66 @@ static bool DoInstallIME(HWND hWnd) {
         L"cand_web.html"
     };
 
-    for (const auto& f : kFilesToCopy) {
-        std::wstring s = srcDir + L"\\" + f;
-        std::wstring d = dstDir + L"\\" + f;
-        if (GetFileAttributesW(s.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            if (!CopyFileW(s.c_str(), d.c_str(), FALSE)) {
-                if (wcscmp(f, L"tip_x64.dll") == 0) {
-                    std::wstring bak = dstDir + L"\\tip_x64.old.dll";
-                    MoveFileExW(d.c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING);
-                    CopyFileW(s.c_str(), d.c_str(), FALSE);
+    if (_wcsicmp(srcDir.c_str(), dstDir.c_str()) != 0) {
+        for (const auto& f : kFilesToCopy) {
+            std::wstring s = srcDir + L"\\" + f;
+            std::wstring d = dstDir + L"\\" + f;
+            if (GetFileAttributesW(s.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                if (!CopyFileW(s.c_str(), d.c_str(), FALSE)) {
+                    if (wcscmp(f, L"tip_x64.dll") == 0 || wcscmp(f, L"tip_x86.dll") == 0) {
+                        std::wstring bak = d + L".old";
+                        MoveFileExW(d.c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING);
+                        CopyFileW(s.c_str(), d.c_str(), FALSE);
+                    }
                 }
             }
         }
     }
 
-    std::wstring targetDll = dstDir + L"\\tip_x64.dll";
-    HMODULE hDll = LoadLibraryW(targetDll.c_str());
-    if (hDll) {
-        typedef HRESULT (STDAPICALLTYPE *DllRegisterServerFunc)();
-        auto pReg = (DllRegisterServerFunc)GetProcAddress(hDll, "DllRegisterServer");
-        if (pReg) pReg();
-        FreeLibrary(hDll);
-    } else {
-        std::wstring cmd = L"/s \"" + targetDll + L"\"";
-        ShellExecuteW(hWnd, L"open", L"regsvr32.exe", cmd.c_str(), NULL, SW_HIDE);
+    auto runHiddenWait = [](const std::wstring& exe, const std::wstring& args) {
+        SHELLEXECUTEINFOW sei = { sizeof(sei) };
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpFile = exe.c_str();
+        sei.lpParameters = args.c_str();
+        sei.nShow = SW_HIDE;
+        if (ShellExecuteExW(&sei) && sei.hProcess) {
+            WaitForSingleObject(sei.hProcess, 15000);
+            CloseHandle(sei.hProcess);
+        }
+    };
+
+    wchar_t winDir[MAX_PATH] = { 0 };
+    GetWindowsDirectoryW(winDir, MAX_PATH);
+    std::wstring targetDll64 = dstDir + L"\\tip_x64.dll";
+    if (GetFileAttributesW(targetDll64.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        runHiddenWait(std::wstring(winDir) + L"\\System32\\regsvr32.exe", L"/s \"" + targetDll64 + L"\"");
+    }
+    std::wstring targetDll86 = dstDir + L"\\tip_x86.dll";
+    std::wstring regsvr86 = std::wstring(winDir) + L"\\SysWOW64\\regsvr32.exe";
+    if (GetFileAttributesW(targetDll86.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(regsvr86.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        runHiddenWait(regsvr86, L"/s \"" + targetDll86 + L"\"");
     }
 
     std::wstring enableExe = dstDir + L"\\tip_enable.exe";
     if (GetFileAttributesW(enableExe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        SHELLEXECUTEINFOW sei = { sizeof(sei) };
-        sei.lpFile = enableExe.c_str();
-        sei.lpParameters = L"enable";
-        sei.nShow = SW_HIDE;
-        ShellExecuteExW(&sei);
+        runHiddenWait(enableExe, L"enable");
     }
 
     std::wstring psCmd = L"-WindowStyle Hidden -Command \"$s = Get-WinUserLanguageList; "
                          L"$tip = '0804:" + std::wstring(kClsidStr) + std::wstring(kProfileGuidStr) + L"'; "
-                         L"if ($s.Count -gt 0 -and $s[0].InputMethodTips -notcontains $tip) { "
-                         L"$s[0].InputMethodTips.Add($tip); Set-WinUserLanguageList -LanguageList $s -Force }\"";
-    ShellExecuteW(NULL, L"open", L"powershell.exe", psCmd.c_str(), NULL, SW_HIDE);
+                         L"$zh = $s | Where-Object { $_.LanguageTag -like 'zh-Hans*' -or $_.LanguageTag -eq 'zh-CN' } | Select-Object -First 1; "
+                         L"if (-not $zh) { $zh = (New-WinUserLanguageList -Language 'zh-Hans-CN' | Select-Object -First 1); if ($zh) { $s.Add($zh) } }; "
+                         L"if ($zh -and $zh.InputMethodTips -notcontains $tip) { "
+                         L"$zh.InputMethodTips.Add($tip); Set-WinUserLanguageList -LanguageList $s -Force }\"";
+    runHiddenWait(L"powershell.exe", psCmd);
 
     MessageBoxW(hWnd,
-                L"Mnemosyne 输入法安装/更新成功！\n\n"
-                L"• 核心 TSF 组件与离线字典已就绪\n"
+                L"Mnemosyne 输入法修复/重新注册成功！\n\n"
+                L"• 64/32 位核心 TSF 组件与离线字典已就绪\n"
                 L"• 语言档案已自动激活\n"
                 L"• 您可直接在任何输入框按「Win + 空格」切换并使用！",
-                L"安装成功", MB_OK | MB_ICONINFORMATION);
+                L"修复成功", MB_OK | MB_ICONINFORMATION);
     return true;
 }
 
@@ -1147,31 +1180,43 @@ static bool DoUninstallIME(HWND hWnd) {
         return false;
     }
 
-    std::wstring dstDir = GetTargetInstallDir();
+    std::wstring dstDir = GetActualProgramInstallDir();
+    if (dstDir.empty()) dstDir = GetTargetInstallDir();
+
+    auto runHiddenWait = [](const std::wstring& exe, const std::wstring& args) {
+        SHELLEXECUTEINFOW sei = { sizeof(sei) };
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpFile = exe.c_str();
+        sei.lpParameters = args.c_str();
+        sei.nShow = SW_HIDE;
+        if (ShellExecuteExW(&sei) && sei.hProcess) {
+            WaitForSingleObject(sei.hProcess, 15000);
+            CloseHandle(sei.hProcess);
+        }
+    };
+
     std::wstring enableExe = dstDir + L"\\tip_enable.exe";
     if (GetFileAttributesW(enableExe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        SHELLEXECUTEINFOW sei = { sizeof(sei) };
-        sei.lpFile = enableExe.c_str();
-        sei.lpParameters = L"disable";
-        sei.nShow = SW_HIDE;
-        ShellExecuteExW(&sei);
+        runHiddenWait(enableExe, L"disable");
     }
 
     std::wstring psCmd = L"-WindowStyle Hidden -Command \"$s = Get-WinUserLanguageList; "
                          L"$tip = '0804:" + std::wstring(kClsidStr) + std::wstring(kProfileGuidStr) + L"'; "
-                         L"if ($s.Count -gt 0) { $s[0].InputMethodTips.Remove($tip); Set-WinUserLanguageList -LanguageList $s -Force }\"";
-    ShellExecuteW(NULL, L"open", L"powershell.exe", psCmd.c_str(), NULL, SW_HIDE);
+                         L"$changed = $false; foreach ($l in $s) { if ($l.InputMethodTips.Remove($tip)) { $changed = $true } }; "
+                         L"if ($changed) { Set-WinUserLanguageList -LanguageList $s -Force }\"";
+    runHiddenWait(L"powershell.exe", psCmd);
 
-    std::wstring targetDll = dstDir + L"\\tip_x64.dll";
-    HMODULE hDll = LoadLibraryW(targetDll.c_str());
-    if (hDll) {
-        typedef HRESULT (STDAPICALLTYPE *DllUnregisterServerFunc)();
-        auto pUnreg = (DllUnregisterServerFunc)GetProcAddress(hDll, "DllUnregisterServer");
-        if (pUnreg) pUnreg();
-        FreeLibrary(hDll);
-    } else {
-        std::wstring cmd = L"/u /s \"" + targetDll + L"\"";
-        ShellExecuteW(hWnd, L"open", L"regsvr32.exe", cmd.c_str(), NULL, SW_HIDE);
+    wchar_t winDir[MAX_PATH] = { 0 };
+    GetWindowsDirectoryW(winDir, MAX_PATH);
+    std::wstring targetDll86 = dstDir + L"\\tip_x86.dll";
+    std::wstring regsvr86 = std::wstring(winDir) + L"\\SysWOW64\\regsvr32.exe";
+    if (GetFileAttributesW(targetDll86.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(regsvr86.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        runHiddenWait(regsvr86, L"/u /s \"" + targetDll86 + L"\"");
+    }
+    std::wstring targetDll64 = dstDir + L"\\tip_x64.dll";
+    if (GetFileAttributesW(targetDll64.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        runHiddenWait(std::wstring(winDir) + L"\\System32\\regsvr32.exe", L"/u /s \"" + targetDll64 + L"\"");
     }
 
     MessageBoxW(hWnd, L"Mnemosyne 输入法已成功从系统中安全卸载！", L"卸载完成", MB_OK | MB_ICONINFORMATION);
@@ -1216,7 +1261,7 @@ static void RecreateFonts() {
 }
 
 static void ApplyDwmWindowAttributes(HWND hWnd, bool dark) {
-    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    static HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
     if (hDwm) {
         typedef HRESULT (WINAPI *DwmSetWindowAttributeFunc)(HWND, DWORD, LPCVOID, DWORD);
         auto pDwmSet = (DwmSetWindowAttributeFunc)GetProcAddress(hDwm, "DwmSetWindowAttribute");
@@ -1241,7 +1286,7 @@ static void RenderUI(HWND hWnd, HDC hdc, int winW, int winH) {
     if (winW <= 0 || winH <= 0) return;
     if (g_settingsInitial) { g_settingsView.section = g_curTab == TAB_SETUP ? 3 : 0; g_settingsInitial=false; }
     mnsettings::Model model;
-    model.preset=IsRetainedStyle(g_cfg.style)?g_cfg.style:17; model.font=g_cfg.fontSize;
+    model.preset=IsRetainedStyle(g_cfg.style)?g_cfg.style:35; model.font=g_cfg.fontSize; model.uiTheme=g_cfg.uiTheme;
     model.presetName=kPresetNames[model.preset]; model.punctuation=g_cfg.smartPunct;
     model.installed=CheckIsInstalled(); model.diagnosticActive=imeprivacy::GetDiagnosticsStatus().active;
     model.diagnosticText=imesettings::DiagnosticLabel(); model.notice=g_settingsNotice;
@@ -1296,6 +1341,15 @@ static bool HandleApprovedAction(HWND owner,int action){
         return true;
     }
     switch(action){
+    case mnsettings::UiThemeLight:
+    case mnsettings::UiThemeDark: {
+        g_cfg.uiTheme = (action == mnsettings::UiThemeDark) ? 1 : 0;
+        ApplyDwmWindowAttributes(owner, g_cfg.uiTheme == 1);
+        if (g_repositoryEdit) InvalidateRect(g_repositoryEdit, nullptr, TRUE);
+        if (SaveConfig()) g_settingsNotice = g_cfg.uiTheme == 1 ? L"界面主题已切换为：极光静曜（深）" : L"界面主题已切换为：极光玉白（浅）";
+        else g_settingsNotice = L"主题保存失败，请检查配置目录权限。";
+        return true;
+    }
     case mnsettings::FontMinus:g_cfg.fontSize=(std::max)(14,g_cfg.fontSize-1);break;
     case mnsettings::FontPlus:g_cfg.fontSize=(std::min)(36,g_cfg.fontSize+1);break;
     case mnsettings::FontReset:g_cfg.fontSize=14;break;
@@ -1349,6 +1403,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_scale < 1.0f) g_scale = 1.0f;
         }
         RecreateFonts();
+        g_uMsgConfigReload = RegisterWindowMessageW(L"MMFREE_CONFIG_RELOAD");
         mnbrand::ApplyWindowIcons(hWnd,GetModuleHandleW(nullptr));
         ApplyDwmWindowAttributes(hWnd, IsCurrentDark());
         g_updates.MaybeCheckAutomatic();ScheduleUpdatePoll(hWnd);
@@ -1408,7 +1463,14 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }break;
     }
-    case WM_CTLCOLOREDIT:{static HBRUSH darkEdit=CreateSolidBrush(mnsettings::kInputBg);SetTextColor((HDC)wp,mnsettings::kInk);SetBkColor((HDC)wp,mnsettings::kInputBg);return (LRESULT)darkEdit;}
+    case WM_CTLCOLOREDIT:{
+        const auto& T = mnsettings::GetThemePalette(g_cfg.uiTheme == 1);
+        static HBRUSH lightEdit = CreateSolidBrush(mnsettings::GetThemePalette(false).inputBg);
+        static HBRUSH darkEdit  = CreateSolidBrush(mnsettings::GetThemePalette(true).inputBg);
+        SetTextColor((HDC)wp, T.ink);
+        SetBkColor((HDC)wp, T.inputBg);
+        return (LRESULT)(g_cfg.uiTheme == 1 ? darkEdit : lightEdit);
+    }
     case WM_COMMAND:if(LOWORD(wp)==4201&&HIWORD(wp)==0){HandleApprovedAction(hWnd,mnsettings::RepoSave);InvalidateRect(hWnd,nullptr,FALSE);return 0;}break;
 
     case WM_NCCALCSIZE: {
@@ -1434,7 +1496,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (pt.x < b) return HTLEFT;
         if (pt.x > w - b) return HTRIGHT;
 
-        if (pt.x >= w - S(100) && pt.y < S(40)) return HTCLIENT;
+        if (pt.x >= w - S(100) && pt.y < S(50)) return HTCLIENT;
         if (pt.y < S(55)) return HTCAPTION;
         return HTCLIENT;
     }
@@ -1490,6 +1552,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_LBUTTONDOWN: {
         SetFocus(hWnd);
+        g_settingsView.keyboardFocus = false;
         int x = (int)(short)LOWORD(lp);
         int y = (int)(short)HIWORD(lp);
         RECT rcClient;
@@ -1536,6 +1599,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         if (trigger != ACT_NONE) {
             g_settingsView.focus=trigger;
+            g_settingsView.keyboardFocus=false;
             if(HandleApprovedAction(hWnd,trigger)){InvalidateRect(hWnd,nullptr,FALSE);return 0;}
             switch (trigger) {
             case ACT_WIN_MIN:
@@ -1599,7 +1663,11 @@ case ACT_PAGE_MENU: {HMENU popup=CreatePopupMenu();for(int i=0;i<10;i++)AppendMe
                 HMENU popup=CreatePopupMenu();
                 for(int size=14;size<=36;size++){std::wstring label=std::to_wstring(size)+L" px";AppendMenuW(popup,MF_STRING|(g_cfg.fontSize==size?MF_CHECKED:0),size,label.c_str());}
                 POINT pt;GetCursorPos(&pt);int choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,hWnd,nullptr);DestroyMenu(popup);
-                if(choice>=14&&choice<=36)g_cfg.fontSize=choice;
+                if(choice>=14&&choice<=36){
+                    g_cfg.fontSize=choice;
+                    if(SaveConfig())g_settingsNotice=L"字号已即时应用："+std::to_wstring(g_cfg.fontSize)+L" px";
+                    else g_settingsNotice=L"字号保存失败，请检查配置目录权限。";
+                }
                 break;
             }
             case ACT_FONT_22: g_cfg.fontSize = 22; break;
@@ -1733,6 +1801,13 @@ case ACT_PAGE_MENU: {HMENU popup=CreatePopupMenu();for(int i=0;i<10;i++)AppendMe
         break;
 
     default:
+        if (g_uMsgConfigReload != 0 && msg == g_uMsgConfigReload) {
+            LoadConfig();
+            ApplyDwmWindowAttributes(hWnd, IsCurrentDark());
+            if (g_repositoryEdit) InvalidateRect(g_repositoryEdit, nullptr, TRUE);
+            InvalidateRect(hWnd, nullptr, FALSE);
+            return 0;
+        }
         return DefWindowProcW(hWnd, msg, wp, lp);
     }
     return 0;
@@ -1742,6 +1817,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
     const bool memoryMode = pCmdLine && wcsstr(pCmdLine, L"/memory");
     bool updatePromptMode = false;
     std::wstring promptPreviewState, promptPreviewPng;
+    int promptPreviewTheme = -1;
     {
         int argc = 0;
         LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -1754,6 +1830,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
                     promptPreviewState = argv[i + 1];
                     promptPreviewPng = argv[i + 2];
                     i += 2;
+                } else if (_wcsicmp(argv[i], L"/theme") == 0 && i + 1 < argc) {
+                    const wchar_t* tv = argv[++i];
+                    if (_wcsicmp(tv, L"dark") == 0 || _wcsicmp(tv, L"1") == 0) promptPreviewTheme = 1;
+                    else promptPreviewTheme = 0;
                 }
             }
             LocalFree(argv);
@@ -1784,7 +1864,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
     }
 
     if (updatePromptMode && !promptPreviewState.empty()) {
-        return nemesis_update_ui::RunUpdatePromptWindow(hInstance, g_updates, promptPreviewState, promptPreviewPng);
+        return nemesis_update_ui::RunUpdatePromptWindow(hInstance, g_updates, promptPreviewState, promptPreviewPng, promptPreviewTheme);
     }
 
     LoadConfig();

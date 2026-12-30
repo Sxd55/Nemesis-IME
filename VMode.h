@@ -68,7 +68,7 @@ inline std::wstring SectionToText(int num, bool upper) {
 inline std::wstring IntToChinese(long long val, bool upper) {
     if (val == 0) return upper ? L"零" : L"零";
     bool neg = val < 0;
-    unsigned long long v = neg ? (unsigned long long)(-val) : (unsigned long long)val;
+    unsigned long long v = neg ? (0ULL - static_cast<unsigned long long>(val)) : static_cast<unsigned long long>(val);
 
     std::wstring out;
     int secIdx = 0;
@@ -535,9 +535,11 @@ inline bool UnitCandidates(const std::string& lower, std::vector<std::wstring>& 
         out.push_back(src + L"磅");
     } else if (unit == "cm") {
         const double inches = v / 2.54;
-        const double feet = std::floor(inches / 12.0);
+        double feet = std::floor(inches / 12.0);
+        double remInches = std::round((inches - feet * 12.0) * 10.0) / 10.0;
+        if (remInches >= 12.0) { feet += 1.0; remInches -= 12.0; }
         out.push_back(FormatNumber(inches) + L"英寸");
-        if (feet >= 1) out.push_back(FormatNumber(feet) + L"英尺" + FormatNumber(std::round((inches - feet * 12.0) * 10.0) / 10.0) + L"英寸");
+        if (feet >= 1) out.push_back(FormatNumber(feet) + L"英尺" + FormatNumber(remInches) + L"英寸");
     } else if (unit == "in") {
         out.push_back(FormatNumber(v * 2.54) + L"厘米");
     } else {
